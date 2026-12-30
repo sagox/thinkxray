@@ -2,15 +2,19 @@ EN | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) · [![skills.sh
 
 # thinkxray
 
-**Your coding agent is burning tokens re-reading unchanged files & breaking prompt caches.** Launch a zero-egress `127.0.0.1` dashboard (`thinkxray ui`) and wire a 1-command `Stop` hook across **Claude Code, Codex CLI, Gemini / Antigravity, OpenCode & Cursor** — **794 KB, 0-crate, 100% offline Rust CLI, local UI, MCP 2.x server & WASM playground**.
+**Your coding agent is burning tokens on bloated MCP tool schemas, stale `CLAUDE.md` files, duplicate file reads & cache collapses.** Audit pre-session context budgets (`thinkxray doctor` / `thinkxray mcp-audit`), launch a zero-egress `127.0.0.1` dashboard (`thinkxray ui`), and wire a 1-command `Stop` hook across **Claude Code, Codex CLI, Gemini / Antigravity, OpenCode, Cursor & Alma / Herdr** — **958 KB, 0-crate, 100% offline Rust CLI, local UI, MCP 2.x server & WASM playground**.
 
-![thinkxray v0.4.0 — Local 127.0.0.1 dashboard, Reconstructed Session Inspector & Stop hook](docs/screenshots/hero.gif)
+![thinkxray v0.5.0 — Local 127.0.0.1 dashboard, Reconstructed Session Inspector & Stop hook](docs/screenshots/hero.gif)
 
 ```bash
 # Install in 1 command (or: npx skills add sagox/thinkxray)
 brew install sagox/tap/thinkxray
 
-# Open the local 127.0.0.1 dashboard pre-loaded with ~/.claude, ~/.codex, ~/.gemini, ~/.opencode & ~/.cursor
+# Audit CLAUDE.md/AGENTS.md bloat, MCP tools/list schemas, cache risks & 30-day session reaper
+thinkxray doctor
+thinkxray mcp-audit
+
+# Open the local 127.0.0.1 dashboard pre-loaded with ~/.claude, ~/.codex, ~/.gemini, ~/.opencode, ~/.cursor & ~/.alma
 thinkxray ui
 
 # Wire the real-time Stop hook into ~/.claude/settings.json in 1 command
@@ -19,14 +23,21 @@ thinkxray hook install --target claude --fail-on-waste
 
 [Live Rust-WASM Playground](https://sagox.github.io/thinkxray/) · [Agent Skill](skills/thinkxray/SKILL.md) · [Benchmark Script](bench/run_bench.sh) · [Changelog](CHANGELOG.md)
 
-No API keys. No SaaS log uploads. No Python/Node runtime required. Unlike `ccusage` (CLI totals only) or Electron/Docker trace viewers, `thinkxray` ships an embedded `127.0.0.1` **Local UI + Reconstructed Session Inspector** inside a single **794 KB** binary — revealing exact Claude Code usage & cost, **prefix-cache collapses** (`490k -> 19k` forced re-prefill spikes), **blind duplicate file reads** (re-reading unchanged files without an edit), **reasoning loops**, and **tool-output grounding lies** in milliseconds.
+No API keys. No SaaS log uploads. No Python/Node runtime required. Unlike `ccusage` (CLI totals only) or Electron/Docker trace viewers, `thinkxray` ships an embedded `127.0.0.1` **Local UI + Context Doctor + Reconstructed Session Inspector** inside a single **958 KB** binary — catching **bloated MCP `tools/list` schemas (`93k`-char traps)**, **`CLAUDE.md` instruction bloat**, **30-day silent transcript deletion (`cleanupPeriodDays`)**, **prefix-cache collapses** (`490k -> 19k`), **blind duplicate file reads**, **reasoning loops**, and **tool-output grounding lies** in milliseconds.
 
 | What `thinkxray` Catches | Real Failure Pattern | Guardrail & Outcome |
 |---|---|---|
+| **`MCP-BLOAT` / `INSTRUCTION-BLOAT`** | Browser/cloud MCP servers inject `>4k–23k` schema tokens + `CLAUDE.md` bloats every turn | `thinkxray mcp-audit` probes live `tools/list` schemas & flags heaviest tools (`--fail-over-tokens`) |
+| **`CACHE-RISK` / `CLEANUP-RISK`** | Dynamic `$(date)`/`${RANDOM}` MCP env/headers bust prefix caches; Claude reaps sessions after 30d | `thinkxray doctor --fix --write` merges `"cleanupPeriodDays": 3650` non-destructively |
 | **`CACHE-DROP(Nx)`** | Prompt cache collapses mid-session (`490k -> 19k` cached, `126k` forced re-prefill) | Flags exact turn & tells you which prefix/MCP schema shift broke caching |
 | **`DUP-READ(N)`** | Agent reads `src/rate_limit.rs` 3–5x without editing it | `thinkxray ui` highlights `[DUP READ - WASTED]` + Stop hook blocks repeats |
-| **`LOOP(Nx)` / `OVERTHINK`** | `<think>` repeats identical checks after converging | Measures Overthinking Tax % + halts churn on `thinkxray check --fail-on-loop` |
-| **`UNGROUNDED(N)`** | Agent claims *"All tests passed (exit code 0)"* when `Bash` returned `exit code 1` | Deterministic token cross-check flags hallucinated pass claims at `$0.00` |
+| **`LOOP(Nx)` / `UNGROUNDED(N)`** | `<think>` loops after converging, or claims *"exit code 0"* when `Bash` returned `exit code 1` | Measures Overthinking Tax % + deterministic tool-output cross-check at `$0.00` |
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/doctor-preview.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/doctor-preview.svg" />
+  <img alt="thinkxray doctor — Pre-Session Context Budget, MCP Bloat and Cache-Risk X-Ray" src="docs/doctor-preview.svg" width="100%" />
+</picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/scan-preview.svg" />
@@ -49,7 +60,7 @@ brew install sagox/tap/thinkxray
 # Linux / macOS static release binary (verifies SHA-256)
 curl -fsSL https://raw.githubusercontent.com/sagox/thinkxray/main/install.sh | sh
 
-# Agent Skill (Claude Code, Codex, Cursor, OpenCode, Antigravity)
+# Agent Skill (Claude Code, Codex, Cursor, OpenCode, Alma, Antigravity)
 npx skills add sagox/thinkxray
 
 # Build from source (0 external crates — compiles offline with Cargo)
@@ -58,12 +69,30 @@ cargo install --git https://github.com/sagox/thinkxray
 
 ---
 
-## Seven Surfaces, One Zero-Dependency Rust Core
+## Eight Surfaces, One Zero-Dependency Rust Core
 
-### 1. Local `127.0.0.1` Dashboard & Reconstructed Session Inspector (`thinkxray ui`)
+### 1. Pre-Session Context Budget & MCP Schema Doctor (`thinkxray doctor` / `thinkxray mcp-audit`)
 
 ```bash
-# Auto-load ~/.claude, ~/.codex, ~/.gemini, ~/.local/share/opencode & ~/.cursor on 127.0.0.1:7891
+# Audit repo + global instruction files, MCP configs & Claude cleanupPeriodDays
+thinkxray doctor
+
+# Live stdio MCP tools/list probe (2000ms bounded, zero outbound network calls)
+thinkxray mcp-audit
+thinkxray doctor --probe-mcp --fail-over-tokens 12000 --format svg --out doctor-preview.svg
+
+# Preview or apply non-destructive fix ("cleanupPeriodDays": 3650, preserves existing keys/hooks)
+thinkxray doctor --fix
+thinkxray doctor --fix --write
+```
+
+- Discovers `CLAUDE.md`, `.claude/CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`, `.cursor/rules/*.mdc`, `.github/copilot-instructions.md`, `SKILL.md`, and global `~/.claude`, `~/.codex`, `~/.gemini`, `~/.alma`, `~/.herdr` files.
+- Parses `.mcp.json`, `mcp_config.json`, `~/.claude.json`, `~/.claude/settings.json`, `~/.cursor/mcp.json`, `~/.codex/config.toml` (pure Rust `std`), `~/.gemini/settings.json`, `~/.config/opencode/opencode.json`, `~/.opencode/config.json`, `~/.alma/mcp.json`, and `~/.herdr/mcp.json`.
+
+### 2. Local `127.0.0.1` Dashboard & Reconstructed Session Inspector (`thinkxray ui`)
+
+```bash
+# Auto-load ~/.claude, ~/.codex, ~/.gemini, ~/.local/share/opencode, ~/.cursor & ~/.alma on 127.0.0.1:7891
 thinkxray ui
 
 # Filter to a custom archive directory or port
@@ -71,23 +100,23 @@ thinkxray ui --dir ./archived-sessions --port 8080 --no-open
 ```
 
 - Strict zero-egress security: `127.0.0.1` loopback bind only, `Content-Security-Policy: default-src 'self'`, per-process `X-Thinkxray-Token` + `Sec-Fetch-Site` + `Origin` checks, and session-allowlisted `/api/session` inspection.
-- Click any session row to inspect every reconstructed `Read`/`Edit`/`Bash` call (`[DUP READ - WASTED]`, `[TOOL ERROR]`), turn-by-turn cache-read series, and reasoning blocks.
+- Includes the **Context & MCP Budget** tab (`/api/doctor`, `/api/doctor.svg`, optional `Probe Local MCPs`) plus click-to-inspect tool calls (`[DUP READ - WASTED]`, `[TOOL ERROR]`), turn-by-turn cache-read series, and reasoning blocks.
 
-### 2. Zero-Config Terminal & CI Scanner (`thinkxray scan` / `thinkxray local`)
+### 3. Zero-Config Terminal & CI Scanner (`thinkxray scan` / `thinkxray local`)
 
 ```bash
-# Scan all 5 local coding-agent directories
+# Scan all 6 local coding-agent directories (Claude, Codex, Gemini, OpenCode, Cursor, Alma/Herdr)
 thinkxray scan
 
 # Filter by agent or export Markdown / JSON / SVG
-thinkxray scan --agent claude --limit 15 --format markdown
+thinkxray scan --agent alma --limit 15 --format markdown
 thinkxray scan --dir ./archived-sessions --format svg --out scan-preview.svg
 
 # Fail hooks or CI (exit 2) on loops, duplicate reads, cache collapses, or high waste
 thinkxray scan --fail-on-waste
 ```
 
-### 3. One-Command Stop Hook Installer (`thinkxray hook install`)
+### 4. One-Command Stop Hook Installer (`thinkxray hook install`)
 
 Wire real-time waste detection at the end of every Claude Code or Cursor turn without editing JSON by hand (non-destructively preserves existing keys and hooks):
 
@@ -104,7 +133,7 @@ thinkxray hook --print-config
 thinkxray hook --transcript ~/.claude/projects/my-app/session.jsonl --format json --fail-on-waste
 ```
 
-### 4. Trace Deep-Dive (`analyze`, `timeline`, `diff`, `check`)
+### 5. Trace Deep-Dive (`analyze`, `timeline`, `diff`, `check`)
 
 ![thinkxray Reasoning Phase Strip and Loop Heatmap](docs/timeline-preview.svg)
 
@@ -116,9 +145,9 @@ thinkxray diff fixtures/deepseek_loop.txt fixtures/deepseek_clean.txt --fail-on-
 thinkxray check fixtures/claude_agent_grounding.jsonl --fail-on-loop --max-overthinking 35 --require-grounded
 ```
 
-### 5. Offline MCP 2.x Server (`thinkxray mcp`) & Multi-Harness Skill
+### 6. Offline MCP 2.x Server (`thinkxray mcp`) & Multi-Harness Skill
 
-Give Claude Code, Codex, Cursor, OpenCode, or Antigravity zero-token self-auditing via `.mcp.json` (supports MCP `2025-11-25` and `2024-11-05` over both newline-delimited and `Content-Length:` JSON-RPC 2.0):
+Give Claude Code, Codex, Cursor, OpenCode, Alma, or Antigravity zero-token self-auditing via `.mcp.json` (supports MCP `2025-11-25` and `2024-11-05` over both newline-delimited and `Content-Length:` JSON-RPC 2.0):
 
 ```json
 {
@@ -131,17 +160,17 @@ Give Claude Code, Codex, Cursor, OpenCode, or Antigravity zero-token self-auditi
 }
 ```
 
-Exposed MCP tools: `scan_local_sessions`, `inspect_session`, `analyze_reasoning_trace`, `diff_reasoning_traces`, `verify_tool_grounding`, `render_timeline_svg`.
+Exposed MCP tools (7): `scan_local_sessions`, `audit_context_budget`, `inspect_session`, `analyze_reasoning_trace`, `diff_reasoning_traces`, `verify_tool_grounding`, `render_timeline_svg`.
 
-### 6. Zero-Upload Rust-WASM Playground
+### 7. Zero-Upload Rust-WASM Playground
 
-Open [https://sagox.github.io/thinkxray/](https://sagox.github.io/thinkxray/) to drop local `.jsonl`/`.json` transcripts, click any session for the **Reconstructed Session Inspector**, or share `#trace=` fragments strictly inside browser RAM (`CSP: connect-src 'self'`).
+Open [https://sagox.github.io/thinkxray/](https://sagox.github.io/thinkxray/) to drop local `.jsonl`/`.json`/`.md`/`.toml` files, audit **Context & MCP Budget** (`CLAUDE.md`, `.mcp.json`, `tools/list`), click any session for the **Reconstructed Session Inspector**, or share `#trace=` fragments strictly inside browser RAM (`CSP: connect-src 'self'`).
 
-### 7. Snapshot-Based GitHub Action (`sagox/thinkxray@v0.4.0`)
+### 8. Snapshot-Based GitHub Action (`sagox/thinkxray@v0.5.0`)
 
 ```yaml
 - name: Check agent trace grounding and overthinking
-  uses: sagox/thinkxray@v0.4.0
+  uses: sagox/thinkxray@v0.5.0
   with:
     trace-path: artifacts/agent-trace.jsonl
     fail-on-loop: "true"
@@ -155,9 +184,9 @@ Open [https://sagox.github.io/thinkxray/](https://sagox.github.io/thinkxray/) to
 
 | Workload | Latency / Trace | Throughput | API Cost | Dependencies |
 |---|---:|---:|---:|---:|
-| DeepSeek / Qwen `<think>` loop audit | **0.63 ms** | **1,583 traces/s** | **$0.00** | 0 crates (`794 KB`) |
-| Claude Code `.jsonl` tool-grounding check | **0.40 ms** | **2,484 traces/s** | **$0.00** | 0 crates (`794 KB`) |
-| OpenAI Responses `reasoning.summary` | **0.21 ms** | **4,721 traces/s** | **$0.00** | 0 crates (`794 KB`) |
+| DeepSeek / Qwen `<think>` loop audit | **0.49 ms** | **2,043 traces/s** | **$0.00** | 0 crates (`958 KB`) |
+| Claude Code `.jsonl` tool-grounding check | **0.26 ms** | **3,877 traces/s** | **$0.00** | 0 crates (`958 KB`) |
+| OpenAI Responses `reasoning.summary` | **0.19 ms** | **5,360 traces/s** | **$0.00** | 0 crates (`958 KB`) |
 
 ---
 

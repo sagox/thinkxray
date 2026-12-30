@@ -49,9 +49,13 @@ jobs:
           ./target/release/thinkxray check fixtures/deepseek_clean.txt --fail-on-loop --max-overthinking 10 --require-grounded
           ./target/release/thinkxray timeline fixtures/deepseek_loop.txt | grep -q '<svg'
           ! ./target/release/thinkxray check fixtures/claude_agent_grounding.jsonl --require-grounded
-          ./target/release/thinkxray scan --dir fixtures --format json | grep -q '"schema_version":"0.4.0"'
+          ./target/release/thinkxray scan --dir fixtures --format json | grep -q '"schema_version":"0.5.0"'
           ./target/release/thinkxray scan --dir fixtures --format svg | grep -q '<svg'
           ! ./target/release/thinkxray scan --dir fixtures --format svg | grep -q '<style'
+          ./target/release/thinkxray doctor --no-global --format json | grep -q '"schema_version":"0.5.0"'
+          ./target/release/thinkxray doctor --no-global --format svg | grep -q '<svg'
+          ! ./target/release/thinkxray doctor --no-global --format svg | grep -q '<style'
+          ./target/release/thinkxray mcp-audit --no-global --format json | grep -q '"probed_mcp_servers"'
           ./target/release/thinkxray hook --print-config | grep -q 'thinkxray hook --format json'
           ./target/release/thinkxray hook install --target all --project --dry-run | grep -q 'thinkxray hook --format json'
           ./target/release/thinkxray hook --transcript fixtures/claude_agent_grounding.jsonl --format json | grep -q '"systemMessage"'

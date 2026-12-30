@@ -413,6 +413,55 @@ pub fn to_json_string(val: &JsonValue) -> String {
     }
 }
 
+pub fn to_pretty_json_string(val: &JsonValue) -> String {
+    format_pretty_json_inner(val, 0)
+}
+
+fn format_pretty_json_inner(val: &JsonValue, indent: usize) -> String {
+    let pad = "  ".repeat(indent);
+    let inner_pad = "  ".repeat(indent + 1);
+    match val {
+        JsonValue::Null => "null".to_string(),
+        JsonValue::Bool(b) => b.to_string(),
+        JsonValue::Number(n) => {
+            if n.fract() == 0.0 && *n >= (i64::MIN as f64) && *n <= (i64::MAX as f64) {
+                format!("{}", *n as i64)
+            } else {
+                n.to_string()
+            }
+        }
+        JsonValue::String(s) => escape_json_str(s),
+        JsonValue::Array(arr) => {
+            if arr.is_empty() {
+                "[]".to_string()
+            } else {
+                let items: Vec<String> = arr
+                    .iter()
+                    .map(|v| format!("{inner_pad}{}", format_pretty_json_inner(v, indent + 1)))
+                    .collect();
+                format!("[\n{}\n{pad}]", items.join(",\n"))
+            }
+        }
+        JsonValue::Object(map) => {
+            if map.is_empty() {
+                "{}".to_string()
+            } else {
+                let items: Vec<String> = map
+                    .iter()
+                    .map(|(k, v)| {
+                        format!(
+                            "{inner_pad}{}: {}",
+                            escape_json_str(k),
+                            format_pretty_json_inner(v, indent + 1)
+                        )
+                    })
+                    .collect();
+                format!("{{\n{}\n{pad}}}", items.join(",\n"))
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

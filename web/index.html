@@ -17,9 +17,11 @@
     <div class="actions">
       <div class="mode-switch" role="tablist" aria-label="Mode">
         <button id="mode-scan" class="tab active" type="button">Session Scan</button>
+        <button id="mode-doctor" class="tab" type="button">Context &amp; MCP Budget</button>
         <button id="mode-analyze" class="tab" type="button">Analyze &amp; Timeline</button>
         <button id="mode-diff" class="tab" type="button">Before / After Diff</button>
       </div>
+      <button id="btn-probe-mcp" class="btn secondary hidden" type="button">Probe Local MCPs</button>
       <button id="btn-rescan" class="btn secondary hidden" type="button">Rescan Disk</button>
       <button id="btn-share" class="btn secondary" type="button" title="Copy #trace= URL fragment (never touches a server)">Copy #trace= Link</button>
       <button id="btn-theme" class="btn secondary" type="button" aria-label="Toggle theme">Theme</button>
@@ -31,12 +33,13 @@
     <section class="presets" id="presets-bar">
       <span class="label" id="presets-label">Presets:</span>
       <button class="chip" type="button" data-preset="local-scan-bundle">Multi-Agent Scan (Claude + Codex + Gemini + OpenCode)</button>
+      <button class="chip" type="button" data-preset="doctor-mcp-bloat">MCP Bloat &amp; CLAUDE.md Audit</button>
       <button class="chip" type="button" data-preset="deepseek-loop">DeepSeek Overthinking Loop</button>
       <button class="chip" type="button" data-preset="deepseek-diff">Before vs After Diff</button>
       <button class="chip" type="button" data-preset="claude-grounding">Claude Agent Tool-Grounding Bug</button>
       <button class="chip" type="button" data-preset="openai-summary">OpenAI Reasoning Summary</button>
-      <label class="chip upload-chip" for="file-picker">Drop / Select .jsonl or .json</label>
-      <input id="file-picker" class="hidden" type="file" multiple accept=".jsonl,.json,.txt" />
+      <label class="chip upload-chip" for="file-picker">Drop / Select .jsonl, .json, .md, .toml</label>
+      <input id="file-picker" class="hidden" type="file" multiple accept=".jsonl,.json,.txt,.md,.mdc,.toml" />
     </section>
 
     <section class="presets hidden" id="local-filters">
@@ -47,15 +50,16 @@
       <button class="chip" type="button" data-agent="gemini">Gemini / Antigravity</button>
       <button class="chip" type="button" data-agent="opencode">OpenCode</button>
       <button class="chip" type="button" data-agent="cursor">Cursor</button>
+      <button class="chip" type="button" data-agent="alma">Alma / Herdr</button>
     </section>
 
     <section class="input-grid" id="input-grid">
       <div class="panel" id="primary-panel">
         <div class="panel-head">
-          <h2 id="primary-input-title">Session Bundle or Drop Local Files (~/.claude, ~/.codex, ~/.gemini, ~/.opencode, ~/.cursor)</h2>
+          <h2 id="primary-input-title">Session Bundle or Drop Local Files (~/.claude, ~/.codex, ~/.gemini, ~/.opencode, ~/.cursor, ~/.alma)</h2>
           <span class="hint" id="primary-input-hint">100% local in browser RAM · CLI: thinkxray ui</span>
         </div>
-        <textarea id="trace-input" spellcheck="false" placeholder="Drop local .jsonl/.json files here, or paste Claude Code .jsonl, Codex rollout, OpenCode JSON, DeepSeek <think>, or OpenAI Responses JSON..."></textarea>
+        <textarea id="trace-input" spellcheck="false" placeholder="Drop local .jsonl/.json/.md/.toml files here, or paste Claude Code .jsonl, .mcp.json, CLAUDE.md, DeepSeek <think>, or OpenAI Responses JSON..."></textarea>
       </div>
       <div class="panel hidden" id="diff-panel">
         <div class="panel-head">
@@ -103,7 +107,7 @@
   </main>
 
   <footer class="footer">
-    <span>thinkxray v0.4.0 runs pure Rust std locally or in browser WebAssembly. Zero LLM calls, zero telemetry, zero uploads.</span>
+    <span>thinkxray v0.5.0 runs pure Rust std locally or in browser WebAssembly. Zero LLM calls, zero telemetry, zero uploads.</span>
     <span><a href="https://github.com/sagox/thinkxray#limitations--non-goals" target="_blank" rel="noopener noreferrer">Limitations &amp; Non-Goals</a></span>
   </footer>
 

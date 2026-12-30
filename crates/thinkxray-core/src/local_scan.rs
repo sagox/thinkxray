@@ -18,6 +18,7 @@ pub enum AgentKind {
     Gemini,
     OpenCode,
     Cursor,
+    Alma,
 }
 
 impl AgentKind {
@@ -28,6 +29,7 @@ impl AgentKind {
             AgentKind::Gemini => "gemini",
             AgentKind::OpenCode => "opencode",
             AgentKind::Cursor => "cursor",
+            AgentKind::Alma => "alma",
         }
     }
 
@@ -38,6 +40,7 @@ impl AgentKind {
             AgentKind::Gemini => "Gemini / Antigravity",
             AgentKind::OpenCode => "OpenCode",
             AgentKind::Cursor => "Cursor Agent",
+            AgentKind::Alma => "Alma / Herdr",
         }
     }
 }
@@ -50,6 +53,7 @@ pub enum AgentFilter {
     Gemini,
     OpenCode,
     Cursor,
+    Alma,
 }
 
 impl AgentFilter {
@@ -61,8 +65,9 @@ impl AgentFilter {
             "gemini" | "antigravity" => Ok(AgentFilter::Gemini),
             "opencode" | "open-code" => Ok(AgentFilter::OpenCode),
             "cursor" | "cursor-agent" => Ok(AgentFilter::Cursor),
+            "alma" | "herdr" | "alma-herdr" => Ok(AgentFilter::Alma),
             other => Err(format!(
-                "unsupported --agent '{other}' (expected all, claude, codex, gemini, opencode, or cursor)"
+                "unsupported --agent '{other}' (expected all, claude, codex, gemini, opencode, cursor, or alma)"
             )),
         }
     }
@@ -75,6 +80,7 @@ impl AgentFilter {
             AgentFilter::Gemini => "gemini",
             AgentFilter::OpenCode => "opencode",
             AgentFilter::Cursor => "cursor",
+            AgentFilter::Alma => "alma",
         }
     }
 
@@ -86,6 +92,7 @@ impl AgentFilter {
             AgentFilter::Gemini => agent == AgentKind::Gemini,
             AgentFilter::OpenCode => agent == AgentKind::OpenCode,
             AgentFilter::Cursor => agent == AgentKind::Cursor,
+            AgentFilter::Alma => agent == AgentKind::Alma,
         }
     }
 }
@@ -331,14 +338,16 @@ pub fn pricing_for_model(model: &str, fallback_agent: AgentKind) -> ModelPricing
     }
 
     match fallback_agent {
-        AgentKind::Claude | AgentKind::OpenCode | AgentKind::Cursor => ModelPricing {
-            family: "Claude Sonnet (default)",
-            input_per_m: 3.0,
-            output_per_m: 15.0,
-            cache_read_per_m: 0.30,
-            cache_write_per_m: 3.75,
-            long_ctx_threshold: 0,
-        },
+        AgentKind::Claude | AgentKind::OpenCode | AgentKind::Cursor | AgentKind::Alma => {
+            ModelPricing {
+                family: "Claude Sonnet (default)",
+                input_per_m: 3.0,
+                output_per_m: 15.0,
+                cache_read_per_m: 0.30,
+                cache_write_per_m: 3.75,
+                long_ctx_threshold: 0,
+            }
+        }
         AgentKind::Codex => ModelPricing {
             family: "GPT-5 / Codex (default)",
             input_per_m: 1.25,
@@ -582,7 +591,7 @@ impl ScanReport {
 
         format!(
             concat!(
-                "{{\"schema_version\":\"0.4.0\",\"scanned_roots\":[{}],\"agent_filter\":{},",
+                "{{\"schema_version\":\"0.5.0\",\"scanned_roots\":[{}],\"agent_filter\":{},",
                 "\"sessions_scanned\":{},\"skipped_files\":{},",
                 "\"totals\":{{\"input_tokens\":{},\"output_tokens\":{},\"cache_read_tokens\":{},",
                 "\"cache_write_tokens\":{},\"thinking_tokens\":{},\"total_tokens\":{},",
@@ -674,6 +683,16 @@ pub fn scan_local_sessions(options: &ScanOptions) -> Result<ScanReport, String> 
             let p = home.join(".cursor").join("projects");
             if p.is_dir() {
                 roots.push(p);
+            }
+        }
+        if options.agent.matches(AgentKind::Alma) {
+            let p1 = home.join(".alma");
+            if p1.is_dir() {
+                roots.push(p1);
+            }
+            let p2 = home.join(".herdr");
+            if p2.is_dir() {
+                roots.push(p2);
             }
         }
     }
@@ -786,7 +805,7 @@ pub fn scan_bundle_json(
     let report = scan_in_memory_sessions(&[("session.jsonl", trimmed)], agent, limit);
     if report.sessions_scanned == 0 {
         return Err(
-            "could not detect a Claude Code, Codex, Gemini, OpenCode, or Cursor session in input"
+            "could not detect a Claude Code, Codex, Gemini, OpenCode, Cursor, or Alma/Herdr session in input"
                 .to_string(),
         );
     }
@@ -985,7 +1004,7 @@ fn build_aggregate_recommendations(
     let mut recs = Vec::new();
     if sessions_scanned == 0 {
         recs.push(
-            "No local Claude Code (~/.claude), Codex (~/.codex), Gemini (~/.gemini), OpenCode (~/.local/share/opencode), or Cursor (~/.cursor) sessions found. Run with `--dir <PATH>` to inspect archived logs.".to_string(),
+            "No local Claude Code (~/.claude), Codex (~/.codex), Gemini (~/.gemini), OpenCode (~/.local/share/opencode), Cursor (~/.cursor), or Alma/Herdr (~/.alma, ~/.herdr) sessions found. Run with `--dir <PATH>` to inspect archived logs.".to_string(),
         );
         return recs;
     }
@@ -1038,7 +1057,7 @@ fn build_aggregate_recommendations(
     recs
 }
 
-fn resolve_home_dir() -> Option<PathBuf> {
+pub(crate) fn resolve_home_dir() -> Option<PathBuf> {
     env::var_os("HOME")
         .or_else(|| env::var_os("USERPROFILE"))
         .map(PathBuf::from)
@@ -1072,6 +1091,11 @@ fn is_ignored_non_session_file(file_name: &str) -> bool {
             | "tsconfig.json"
             | "plugin.json"
             | ".mcp.json"
+            | "mcp.json"
+            | "mcp_config.json"
+            | "config.json"
+            | "opencode.json"
+            | "hooks.json"
             | "history.jsonl"
     )
 }
@@ -1198,6 +1222,7 @@ fn parse_session_accumulator(
             AgentKind::Claude => parse_claude_values(&[val], path)?,
             AgentKind::OpenCode => parse_opencode_json_session(&val, path)?,
             AgentKind::Cursor => parse_claude_values(&[val], path)?,
+            AgentKind::Alma => parse_alma_json_session(&val, path)?,
         };
         (agent, acc)
     } else {
@@ -1223,10 +1248,59 @@ fn parse_session_accumulator(
             AgentKind::Codex => parse_codex_values(&values, path)?,
             AgentKind::Gemini => parse_gemini_jsonl_values(&values, path)?,
             AgentKind::OpenCode => parse_opencode_jsonl_values(&values, path)?,
+            AgentKind::Alma => parse_alma_values(&values, path)?,
         };
         (agent, acc)
     };
     Some((agent, path.to_path_buf(), acc))
+}
+
+fn parse_alma_json_session(val: &JsonValue, path: &Path) -> Option<SessionAccumulator> {
+    if val.get("output").and_then(|v| v.as_array()).is_some() {
+        return parse_codex_values(std::slice::from_ref(val), path);
+    }
+    if val.get("parts").is_some() || val.get("info").is_some() {
+        return parse_opencode_json_session(val, path);
+    }
+    if let Some(msgs) = val.get("messages").and_then(|m| m.as_array()) {
+        if let Some(acc) = parse_claude_values(msgs, path) {
+            return Some(acc);
+        }
+        if let Some(acc) = parse_opencode_json_session(val, path) {
+            return Some(acc);
+        }
+        return parse_gemini_json_session(val, path);
+    }
+    parse_claude_values(std::slice::from_ref(val), path)
+        .or_else(|| parse_opencode_json_session(val, path))
+        .or_else(|| parse_gemini_json_session(val, path))
+}
+
+fn parse_alma_values(values: &[JsonValue], path: &Path) -> Option<SessionAccumulator> {
+    let is_codex = values.iter().take(20).any(|v| {
+        matches!(
+            v.get_str("type").unwrap_or(""),
+            "session_meta" | "turn_context" | "event_msg" | "response_item" | "token_count"
+        )
+    });
+    if is_codex {
+        return parse_codex_values(values, path);
+    }
+    let is_opencode = values.iter().take(20).any(|v| {
+        v.get("part").is_some()
+            || v.get("providerID").is_some()
+            || v.get("modelID").is_some()
+            || matches!(
+                v.get_str("type").unwrap_or(""),
+                "step_finish" | "step-finish"
+            )
+    });
+    if is_opencode {
+        return parse_opencode_jsonl_values(values, path);
+    }
+    parse_claude_values(values, path)
+        .or_else(|| parse_opencode_jsonl_values(values, path))
+        .or_else(|| parse_gemini_jsonl_values(values, path))
 }
 
 fn inspect_session_content(
@@ -1350,6 +1424,7 @@ fn detect_jsonl_agent(values: &[JsonValue], path_lower: &str) -> Option<AgentKin
     let mut gemini_score = 0usize;
     let mut opencode_score = 0usize;
     let mut cursor_score = 0usize;
+    let mut alma_score = 0usize;
 
     if path_lower.contains(".claude") {
         claude_score += 2;
@@ -1366,9 +1441,18 @@ fn detect_jsonl_agent(values: &[JsonValue], path_lower: &str) -> Option<AgentKin
     if path_lower.contains(".cursor") || path_lower.contains("agent-transcripts") {
         cursor_score += 5;
     }
+    if path_lower.contains(".alma") || path_lower.contains(".herdr") {
+        alma_score += 8;
+    }
 
     for v in values.iter().take(40) {
         let typ = v.get_str("type").unwrap_or("");
+        if matches!(
+            v.get_str("agent").or_else(|| v.get_str("harness")),
+            Some("alma" | "herdr")
+        ) {
+            alma_score += 8;
+        }
         if matches!(
             typ,
             "session_meta"
@@ -1391,7 +1475,9 @@ fn detect_jsonl_agent(values: &[JsonValue], path_lower: &str) -> Option<AgentKin
             opencode_score += 3;
         }
         if matches!(typ, "assistant" | "user" | "tool_result") && v.get("message").is_some() {
-            if cursor_score > 0 {
+            if alma_score > 0 {
+                alma_score += 2;
+            } else if cursor_score > 0 {
                 cursor_score += 2;
             } else {
                 claude_score += 3;
@@ -1399,7 +1485,11 @@ fn detect_jsonl_agent(values: &[JsonValue], path_lower: &str) -> Option<AgentKin
         }
         if let Some(msg) = v.get("message") {
             if msg.get("usage").is_some() {
-                claude_score += 2;
+                if alma_score > 0 {
+                    alma_score += 1;
+                } else {
+                    claude_score += 2;
+                }
             }
         }
         if v.get("usageMetadata").is_some()
@@ -1419,7 +1509,8 @@ fn detect_jsonl_agent(values: &[JsonValue], path_lower: &str) -> Option<AgentKin
             .or_else(|| v.get_str("modelID"))
         {
             let ml = model.to_ascii_lowercase();
-            if ml.contains("claude") && cursor_score == 0 && opencode_score == 0 {
+            if ml.contains("claude") && cursor_score == 0 && opencode_score == 0 && alma_score == 0
+            {
                 claude_score += 3;
             } else if ml.contains("codex")
                 || ml.contains("gpt-")
@@ -1439,6 +1530,7 @@ fn detect_jsonl_agent(values: &[JsonValue], path_lower: &str) -> Option<AgentKin
         (AgentKind::Gemini, gemini_score),
         (AgentKind::OpenCode, opencode_score),
         (AgentKind::Cursor, cursor_score),
+        (AgentKind::Alma, alma_score),
     ]
     .into_iter()
     .max_by_key(|(_, s)| *s)?;
@@ -1451,6 +1543,15 @@ fn detect_jsonl_agent(values: &[JsonValue], path_lower: &str) -> Option<AgentKin
 }
 
 fn detect_json_agent(val: &JsonValue, path_lower: &str) -> Option<AgentKind> {
+    if path_lower.contains(".alma")
+        || path_lower.contains(".herdr")
+        || matches!(
+            val.get_str("agent").or_else(|| val.get_str("harness")),
+            Some("alma" | "herdr")
+        )
+    {
+        return Some(AgentKind::Alma);
+    }
     if path_lower.contains(".cursor") || path_lower.contains("agent-transcripts") {
         return Some(AgentKind::Cursor);
     }
@@ -2915,7 +3016,7 @@ fn finalize_session(
     };
 
     let format = match agent {
-        AgentKind::Claude | AgentKind::Cursor => TraceFormat::ClaudeCodeJsonl,
+        AgentKind::Claude | AgentKind::Cursor | AgentKind::Alma => TraceFormat::ClaudeCodeJsonl,
         AgentKind::Codex => TraceFormat::OpenAiResponses,
         AgentKind::Gemini | AgentKind::OpenCode => TraceFormat::GenericTrace,
     };
@@ -3366,7 +3467,7 @@ pub fn render_scan_svg(report: &ScanReport, width: u32) -> String {
     ));
     out.push('\n');
     let root_label = if report.scanned_roots.is_empty() {
-        "~/.claude · ~/.codex · ~/.gemini · ~/.opencode · ~/.cursor".to_string()
+        "~/.claude · ~/.codex · ~/.gemini · ~/.opencode · ~/.cursor · ~/.alma".to_string()
     } else {
         let home_str = resolve_home_dir().map(|h| h.to_string_lossy().into_owned());
         let formatted: Vec<String> = report
@@ -3660,10 +3761,11 @@ fn agent_color(agent: AgentKind) -> &'static str {
         AgentKind::Gemini => "#7dd3fc",
         AgentKind::OpenCode => "#f7b267",
         AgentKind::Cursor => "#86efac",
+        AgentKind::Alma => "#f472b6",
     }
 }
 
-fn escape_xml(s: &str) -> String {
+pub(crate) fn escape_xml(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
@@ -3957,5 +4059,61 @@ mod tests {
         assert!(detail.contains("\"is_duplicate\":true"));
         assert!(detail.contains("\"turn_usage\":["));
         assert!(detail.contains("\"cache_collapse_count\":1"));
+    }
+
+    #[test]
+    fn scans_alma_and_herdr_sessions_and_filters() {
+        let root = make_temp_dir("alma_herdr");
+        let alma_dir = root.join(".alma").join("sessions");
+        let herdr_dir = root.join(".herdr").join("sessions");
+        fs::create_dir_all(&alma_dir).unwrap();
+        fs::create_dir_all(&herdr_dir).unwrap();
+
+        let alma_jsonl = concat!(
+            r#"{"type":"user","sessionId":"alma-01","cwd":"/work/alma-app","message":{"role":"user","content":"Audit MCP tool schemas"}}"#,
+            "\n",
+            r#"{"type":"assistant","sessionId":"alma-01","message":{"id":"a1","model":"claude-sonnet-5-6","role":"assistant","usage":{"input_tokens":1400,"output_tokens":320,"cache_read_input_tokens":8000},"content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"mcp.json"}}]}}"#,
+            "\n",
+            r#"{"type":"user","sessionId":"alma-01","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"{}"}]}}"#,
+            "\n",
+            r#"{"type":"assistant","sessionId":"alma-01","message":{"id":"a2","model":"claude-sonnet-5-6","role":"assistant","usage":{"input_tokens":600,"output_tokens":210,"cache_read_input_tokens":8400},"content":[{"type":"tool_use","id":"t2","name":"Read","input":{"file_path":"mcp.json"}},{"type":"text","text":"Checked."}]}}"#
+        );
+        fs::write(alma_dir.join("alma-01.jsonl"), alma_jsonl).unwrap();
+
+        let herdr_json = r#"{
+          "info": {
+            "id": "herdr-02",
+            "cwd": "/work/herdr-runner",
+            "modelID": "kimi-k3",
+            "tokens": {"input": 3000, "output": 500, "reasoning": 200, "cache": {"read": 6000, "write": 0}}
+          },
+          "parts": [
+            {"type": "reasoning", "text": "Checking runner config."},
+            {"type": "text", "text": "Runner OK."}
+          ]
+        }"#;
+        fs::write(herdr_dir.join("herdr-02.json"), herdr_json).unwrap();
+
+        // mcp.json should be ignored as non-session config
+        fs::write(
+            root.join(".alma").join("mcp.json"),
+            r#"{"mcpServers":{"foo":{"command":"node"}}}"#,
+        )
+        .unwrap();
+
+        let rep = scan_local_sessions(&ScanOptions {
+            root_dir: Some(root.clone()),
+            agent: AgentFilter::parse("herdr").unwrap(),
+            limit: 10,
+        })
+        .unwrap();
+        assert_eq!(rep.agent_filter, AgentFilter::Alma);
+        assert_eq!(rep.sessions_scanned, 2);
+        assert_eq!(rep.skipped_files, 0);
+        assert_eq!(rep.by_agent.len(), 1);
+        assert_eq!(rep.by_agent[0].agent, AgentKind::Alma);
+        assert_eq!(rep.total_duplicate_reads, 1);
+
+        fs::remove_dir_all(&root).ok();
     }
 }

@@ -1,5 +1,6 @@
 pub mod analyzer;
 pub mod diff;
+pub mod doctor;
 pub mod json;
 pub mod local_scan;
 pub mod model;
@@ -9,6 +10,11 @@ pub mod timeline;
 
 pub use analyzer::{analyze_parsed, analyze_str, estimate_tokens, verify_tool_grounding};
 pub use diff::{diff_reports, diff_traces};
+pub use doctor::{
+    apply_doctor_fix, audit_context_bundle_json, audit_doctor, render_doctor_svg, CleanupAudit,
+    DoctorDiagnostic, DoctorFixReport, DoctorOptions, DoctorReport, InstructionAudit,
+    McpServerAudit, McpToolSchemaInfo,
+};
 pub use local_scan::{
     fmt_compact_num, inspect_session_detail_from_str, inspect_session_detail_json,
     inspect_session_path, pricing_for_model, render_scan_svg, scan_bundle_json,

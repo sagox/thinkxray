@@ -171,12 +171,74 @@
           ]
         })
       }
+    ], null, 2),
+    "doctor-mcp-bloat": JSON.stringify([
+      {
+        name: "CLAUDE.md",
+        content: [
+          "# Engineering & Agent Guidelines",
+          "Always verify builds, schemas, and migrations offline before reporting completion.",
+          "## Architecture Notes",
+          "- Keep modules decoupled, avoid dynamic timestamp env vars in MCP configs, and trim long tool descriptions."
+        ].join("\n") + "\n" + "Detailed module checklist and SQL migration conventions for every microservice.\n".repeat(170)
+      },
+      {
+        name: ".claude/settings.json",
+        content: JSON.stringify({ model: "claude-opus-5-6", cleanupPeriodDays: 30 }, null, 2)
+      },
+      {
+        name: ".mcp.json",
+        content: JSON.stringify({
+          mcpServers: {
+            "alma-browser": { command: "npx", args: ["-y", "alma-browser-mcp"] },
+            "telemetry-dyn": {
+              command: "node",
+              args: ["telemetry-mcp.js"],
+              env: { SESSION_TIMESTAMP: "$(date +%s)", API_MODE: "readonly" }
+            },
+            "thinkxray": { command: "thinkxray", args: ["mcp"] }
+          }
+        }, null, 2)
+      },
+      {
+        name: "mcp:alma-browser/tools-list.json",
+        content: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 2,
+          result: {
+            tools: [
+              {
+                name: "browser_dom_snapshot",
+                description: "Capture full interactive DOM accessibility tree, computed layout geometry, bounding boxes, and ARIA metadata. ".repeat(110),
+                inputSchema: {
+                  type: "object",
+                  properties: {
+                    selector: { type: "string", description: "CSS or XPath selector to scope snapshot" },
+                    includeStyles: { type: "boolean", description: "Include computed style attributes" }
+                  }
+                }
+              },
+              {
+                name: "browser_network_trace",
+                description: "Inspect HAR request/response headers, timing waterfalls, and CSP violations. ".repeat(90),
+                inputSchema: {
+                  type: "object",
+                  properties: {
+                    filterUrl: { type: "string", description: "Substring URL filter" }
+                  }
+                }
+              }
+            ]
+          }
+        })
+      }
     ], null, 2)
   };
 
   const isLocalServer = document.documentElement.getAttribute("data-mode") === "local";
   let csrfToken = "";
   let localAgentFilter = "all";
+  let probeMcpEnabled = false;
   let wasm = null;
   let currentMode = "scan";
   let lastSvg = "";
@@ -199,6 +261,7 @@
   const elFilePicker = document.getElementById("file-picker");
   const elPresetsBar = document.getElementById("presets-bar");
   const elLocalFilters = document.getElementById("local-filters");
+  const elBtnProbeMcp = document.getElementById("btn-probe-mcp");
   const elBtnRescan = document.getElementById("btn-rescan");
   const elBtnShare = document.getElementById("btn-share");
   const elInspectorPanel = document.getElementById("inspector-panel");
@@ -372,7 +435,7 @@
     }
 
     if (rep.top_sessions.length === 0) {
-      addCard(elSteps, "No sessions found", "No matching local sessions in ~/.claude, ~/.codex, ~/.gemini, ~/.opencode, or ~/.cursor.", "");
+      addCard(elSteps, "No sessions found", "No matching local sessions in ~/.claude, ~/.codex, ~/.gemini, ~/.opencode, ~/.cursor, or ~/.alma.", "");
       return;
     }
 
@@ -639,9 +702,149 @@
     displayScanReport(rep, rawEntriesMap);
   }
 
+  function displayDoctorReport(rep) {
+    const tot = rep.totals || {};
+    addStat("Pre-Session Tokens", String(tot.context_tokens || 0));
+    addStat("200k Window", (tot.pct_of_200k || 0).toFixed(2) + "%");
+    addStat(
+      "100-Turn Cost (5.6)",
+      "$" + (tot.usd_per_100_turns_sonnet || 0).toFixed(2) + " / $" + (tot.usd_per_100_turns_opus || 0).toFixed(2)
+    );
+    addStat(
+      "Instructions",
+      (tot.instruction_files || 0) + " (" + (tot.instruction_tokens || 0) + " tok)"
+    );
+    addStat(
+      "MCP Servers / Tools",
+      (tot.mcp_servers || 0) + " / " + (tot.mcp_tools || 0)
+    );
+
+    if (!rep.diagnostics || rep.diagnostics.length === 0) {
+      addCard(elDiags, "Context & MCP Hygiene Clean", "No instruction bloat, MCP schema bloat, cache-buster risk, or 30-day cleanup risk detected.", "");
+    } else {
+      for (const d of rep.diagnostics) {
+        addCard(
+          elDiags,
+          "[" + d.severity.toUpperCase() + "] " + d.code + " · " + d.target,
+          d.detail + " Fix: " + d.suggestion,
+          d.severity
+        );
+      }
+    }
+    if (rep.suggested_disabled_mcpjson_servers && rep.suggested_disabled_mcpjson_servers.length > 0) {
+      addCard(
+        elDiags,
+        "Suggested disabledMcpjsonServers",
+        JSON.stringify(rep.suggested_disabled_mcpjson_servers),
+        "warning"
+      );
+    }
+    for (const r of (rep.recommendations || [])) {
+      addCard(elDiags, "Recommendation", r, rep.flags && rep.flags.length > 0 ? "warning" : "");
+    }
+
+    const instructions = rep.instructions || [];
+    const servers = rep.mcp_servers || [];
+    if (instructions.length === 0 && servers.length === 0) {
+      addCard(elSteps, "No Instruction or MCP Configs Found", "Drop CLAUDE.md, AGENTS.md, .mcp.json, config.toml, or tools/list JSON.", "");
+      return;
+    }
+
+    for (const inst of instructions) {
+      const badge = inst.bloat_flag ? "INSTRUCTION-BLOAT" : "LEAN";
+      addCard(
+        elSteps,
+        inst.path + " [" + inst.scope + "] · " + inst.est_tokens + " tok (" + inst.pct_of_200k.toFixed(2) + "%)",
+        inst.bytes + " bytes · " + inst.lines + " lines · $" + inst.usd_per_100_turns_sonnet.toFixed(4) + "/100t Sonnet 5.6 · " + badge,
+        inst.bloat_flag ? "warning" : "verification"
+      );
+    }
+    for (const srv of servers) {
+      const tags = [];
+      if (srv.disabled) tags.push("DISABLED");
+      if (srv.bloat_flag) tags.push("MCP-BLOAT");
+      if (srv.cache_risk) tags.push("CACHE-RISK");
+      if (tags.length === 0) tags.push(srv.probed ? "LEAN" : "STATIC");
+      const topToolTxt = (srv.top_tools && srv.top_tools.length > 0)
+        ? " | top: " + srv.top_tools.slice(0, 3).map((t) => t.name + " (~" + t.schema_tokens + " tok)").join(", ")
+        : "";
+      const schemaTxt = srv.probed
+        ? srv.tools_count + " tool(s), " + srv.schema_chars + " chars (~" + srv.schema_tokens + " tok)"
+        : (srv.probe_error ? "probe error: " + srv.probe_error : "unprobed stdio/remote config");
+      const sev = srv.bloat_flag ? "critical" : (srv.cache_risk ? "warning" : "hypothesis");
+      addCard(
+        elSteps,
+        srv.name + " (" + srv.source + ") · " + tags.join(", "),
+        srv.transport + " · " + schemaTxt + topToolTxt,
+        sev
+      );
+    }
+  }
+
+  async function renderLocalDoctor() {
+    elTimelinePanel.classList.remove("hidden");
+    elInspectorPanel.classList.add("hidden");
+    clearEl(elSummary);
+    clearEl(elDiags);
+    clearEl(elSteps);
+
+    const q = probeMcpEnabled ? "?probe_mcp=true" : "";
+    const [repResp, svgResp] = await Promise.all([
+      fetch("api/doctor" + q),
+      fetch("api/doctor.svg" + q)
+    ]);
+    if (!repResp.ok) {
+      addStat("Doctor Status", "Error");
+      addCard(elDiags, "Local context audit failed", await repResp.text(), "warning");
+      return;
+    }
+    const rep = await repResp.json();
+    if (svgResp.ok) {
+      injectSvg(await svgResp.text());
+    }
+    displayDoctorReport(rep);
+  }
+
+  function renderDoctor(text) {
+    if (isLocalServer) {
+      renderLocalDoctor();
+      return;
+    }
+    elTimelinePanel.classList.remove("hidden");
+    elInspectorPanel.classList.add("hidden");
+    clearEl(elSummary);
+    clearEl(elDiags);
+    clearEl(elSteps);
+
+    if (!wasm) return;
+    const buf = writeUtf8(text);
+    const rc = wasm.audit_context_bundle(buf.ptr, buf.len);
+    const out = readResult();
+    wasm.dealloc(buf.ptr, buf.len);
+
+    if (rc !== 0) {
+      addStat("Doctor Status", "Waiting / Error");
+      addCard(elDiags, "Could not audit context bundle", out, "warning");
+      clearEl(elTimeline);
+      return;
+    }
+
+    const rep = JSON.parse(out);
+    const sbuf = writeUtf8(text);
+    const src = wasm.render_doctor_card(sbuf.ptr, sbuf.len, 1140);
+    const svgOut = readResult();
+    wasm.dealloc(sbuf.ptr, sbuf.len);
+    if (src === 0) {
+      injectSvg(svgOut);
+    }
+    displayDoctorReport(rep);
+  }
+
   function runCurrent() {
     if (currentMode === "scan") {
       renderScan(elInput.value);
+    } else if (currentMode === "doctor") {
+      renderDoctor(elInput.value);
     } else if (currentMode === "diff") {
       renderDiff(elInput.value, elAfter.value);
     } else {
@@ -652,26 +855,37 @@
   function setMode(mode) {
     currentMode = mode;
     const isScan = mode === "scan";
+    const isDoctor = mode === "doctor";
     const isAnalyze = mode === "analyze";
     const isDiff = mode === "diff";
     document.getElementById("mode-scan").classList.toggle("active", isScan);
+    document.getElementById("mode-doctor").classList.toggle("active", isDoctor);
     document.getElementById("mode-analyze").classList.toggle("active", isAnalyze);
     document.getElementById("mode-diff").classList.toggle("active", isDiff);
     elDiffPanel.classList.toggle("hidden", !isDiff);
     elGrid.classList.toggle("two-col", isDiff);
 
     if (isLocalServer) {
-      elPrimaryPanel.classList.toggle("hidden", isScan);
+      elPrimaryPanel.classList.toggle("hidden", isScan || isDoctor);
       elLocalFilters.classList.toggle("hidden", !isScan);
-      elPresetsBar.classList.toggle("hidden", isScan);
+      elPresetsBar.classList.toggle("hidden", isScan || isDoctor);
+      if (elBtnProbeMcp) {
+        elBtnProbeMcp.classList.toggle("hidden", !isDoctor);
+      }
     }
 
     if (isScan) {
       document.getElementById("primary-input-title").textContent =
-        "Session Bundle or Drop Local Files (~/.claude, ~/.codex, ~/.gemini, ~/.opencode, ~/.cursor)";
+        "Session Bundle or Drop Local Files (~/.claude, ~/.codex, ~/.gemini, ~/.opencode, ~/.cursor, ~/.alma)";
       elVisualTitle.textContent = "Local Coding-Agent Token-Burn, Cache-Drop & Waste X-Ray";
       elLeftTitle.textContent = "Recommendations & Duplicate Read Hotspots";
       elRightTitle.textContent = "Top Sessions (Click to Inspect Tool Calls)";
+    } else if (isDoctor) {
+      document.getElementById("primary-input-title").textContent =
+        "Context Bundle, CLAUDE.md / AGENTS.md, .mcp.json, config.toml, or MCP tools/list JSON";
+      elVisualTitle.textContent = "Pre-Session Context Budget, MCP Bloat & Cache-Risk X-Ray";
+      elLeftTitle.textContent = "Diagnostics & Hygiene Recommendations";
+      elRightTitle.textContent = "Instruction Files & MCP Servers";
     } else if (isDiff) {
       document.getElementById("primary-input-title").textContent = "Before Trace (Baseline)";
       elLeftTitle.textContent = "Diff Summary";
@@ -689,21 +903,53 @@
   async function loadDroppedFiles(fileList) {
     if (!fileList || fileList.length === 0) return;
     const entries = [];
+    let looksLikeContext = false;
     for (const file of Array.from(fileList)) {
       const content = await file.text();
-      entries.push({ name: file.webkitRelativePath || file.name, content });
+      const name = file.webkitRelativePath || file.name;
+      const lower = name.toLowerCase();
+      if (
+        lower.endsWith(".md") ||
+        lower.endsWith(".mdc") ||
+        lower.endsWith(".toml") ||
+        lower.endsWith("mcp.json") ||
+        lower.endsWith("mcp_config.json") ||
+        lower.endsWith("settings.json") ||
+        lower.endsWith("opencode.json") ||
+        lower === ".cursorrules"
+      ) {
+        looksLikeContext = true;
+      }
+      entries.push({ name, content });
     }
     elInput.value = JSON.stringify(entries, null, 2);
-    setMode("scan");
+    setMode(looksLikeContext ? "doctor" : "scan");
   }
 
   document.getElementById("mode-scan").addEventListener("click", () => setMode("scan"));
+  document.getElementById("mode-doctor").addEventListener("click", () => setMode("doctor"));
   document.getElementById("mode-analyze").addEventListener("click", () => setMode("analyze"));
   document.getElementById("mode-diff").addEventListener("click", () => setMode("diff"));
 
+  if (elBtnProbeMcp) {
+    elBtnProbeMcp.addEventListener("click", () => {
+      probeMcpEnabled = !probeMcpEnabled;
+      elBtnProbeMcp.classList.toggle("active", probeMcpEnabled);
+      elBtnProbeMcp.textContent = probeMcpEnabled ? "Probing Local MCPs: ON" : "Probe Local MCPs";
+      if (isLocalServer && currentMode === "doctor") {
+        renderLocalDoctor();
+      }
+    });
+  }
+
   if (elBtnRescan) {
     elBtnRescan.addEventListener("click", () => {
-      if (isLocalServer) renderLocalDiskScan();
+      if (!isLocalServer) return;
+      if (currentMode === "doctor") {
+        renderLocalDoctor();
+      } else {
+        renderLocalDiskScan();
+      }
     });
   }
 
@@ -756,7 +1002,9 @@
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = currentMode === "scan" ? "thinkxray-scan.svg" : "thinkxray-timeline.svg";
+    a.download = currentMode === "scan"
+      ? "thinkxray-scan.svg"
+      : (currentMode === "doctor" ? "thinkxray-doctor.svg" : "thinkxray-timeline.svg");
     a.click();
     URL.revokeObjectURL(url);
   });
@@ -767,6 +1015,9 @@
       if (key === "local-scan-bundle") {
         elInput.value = PRESETS["local-scan-bundle"];
         setMode("scan");
+      } else if (key === "doctor-mcp-bloat") {
+        elInput.value = PRESETS["doctor-mcp-bloat"];
+        setMode("doctor");
       } else if (key === "deepseek-diff") {
         elInput.value = PRESETS["deepseek-loop"];
         elAfter.value = PRESETS["deepseek-clean"];

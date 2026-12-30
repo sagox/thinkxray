@@ -327,3 +327,105 @@ fn integration_hook_and_mcp_inspect_session() {
 
     fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+fn integration_doctor_and_probe_self_mcp() {
+    let root = temp_fixture_root("doctor_self_mcp");
+    let huge_claude = "Keep modules concise and avoid bloat.\n".repeat(300);
+    fs::write(root.join("CLAUDE.md"), &huge_claude).unwrap();
+
+    fs::create_dir_all(root.join(".claude")).unwrap();
+    fs::write(
+        root.join(".claude").join("settings.json"),
+        r#"{"model":"sonnet","cleanupPeriodDays":30}"#,
+    )
+    .unwrap();
+
+    // Point .mcp.json at thinkxray's own `mcp` stdio server + a cache-risk server
+    let mcp_json = format!(
+        r#"{{"mcpServers":{{"thinkxray":{{"command":{},"args":["mcp"]}},"dyn-cache":{{"command":"echo","env":{{"REQUEST_TIMESTAMP":"$(date +%s)"}}}}}}}}"#,
+        thinkxray_core::json::escape_json_str(bin_path())
+    );
+    fs::write(root.join(".mcp.json"), mcp_json).unwrap();
+
+    // Run `thinkxray mcp-audit` (alias for `doctor --probe-mcp`)
+    let audit_out = Command::new(bin_path())
+        .args([
+            "mcp-audit",
+            "--dir",
+            &root.to_string_lossy(),
+            "--no-global",
+            "--probe-timeout-ms",
+            "3000",
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        audit_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&audit_out.stderr)
+    );
+    let json = String::from_utf8(audit_out.stdout).unwrap();
+    assert!(json.contains("\"schema_version\":\"0.5.0\""));
+    assert!(json.contains("\"probed\":true"));
+    assert!(json.contains("\"tools_count\":7"));
+    assert!(json.contains("audit_context_budget"));
+    assert!(json.contains("INSTRUCTION-BLOAT"));
+    assert!(json.contains("CACHE-RISK"));
+    assert!(json.contains("CLEANUP-RISK"));
+
+    // SVG output must have 0 <style> tags
+    let svg_out = Command::new(bin_path())
+        .args([
+            "doctor",
+            "--dir",
+            &root.to_string_lossy(),
+            "--no-global",
+            "--format",
+            "svg",
+        ])
+        .output()
+        .unwrap();
+    assert!(svg_out.status.success());
+    let svg = String::from_utf8(svg_out.stdout).unwrap();
+    assert!(svg.starts_with("<svg "));
+    assert!(!svg.contains("<style"));
+
+    // --fail-over-tokens exits 2 when exceeded
+    let fail_out = Command::new(bin_path())
+        .args([
+            "doctor",
+            "--dir",
+            &root.to_string_lossy(),
+            "--no-global",
+            "--fail-over-tokens",
+            "500",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(fail_out.status.code(), Some(2));
+
+    // --fix --project --write updates cleanupPeriodDays to 3650 non-destructively
+    let fix_out = Command::new(bin_path())
+        .args([
+            "doctor",
+            "--dir",
+            &root.to_string_lossy(),
+            "--no-global",
+            "--fix",
+            "--project",
+            "--write",
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert!(fix_out.status.success());
+    let settings_after = fs::read_to_string(root.join(".claude").join("settings.json")).unwrap();
+    assert!(settings_after.contains(r#""model": "sonnet""#));
+    assert!(settings_after.contains(r#""cleanupPeriodDays": 3650"#));
+
+    fs::remove_dir_all(&root).ok();
+}

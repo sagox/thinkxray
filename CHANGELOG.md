@@ -2,6 +2,18 @@
 
 All notable changes to `thinkxray` are documented in this file.
 
+## [0.5.0] - 2026-12-30
+
+### Added
+- **Pre-Session Context Budget & MCP Bloat Doctor (`thinkxray doctor` / `thinkxray mcp-audit`):**
+  - Auto-discovers repo & global instruction files (`CLAUDE.md`, `.claude/CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursorrules`, `.cursor/rules/*.mdc`, `.github/copilot-instructions.md`, `SKILL.md`, `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/GEMINI.md`, `~/.alma/CLAUDE.md`, `~/.herdr/AGENTS.md`), computing bytes, lines, est. tokens, `%` of 200k window, and 100-turn USD overhead (Claude Sonnet 5.6 & Opus 5.6), flagging `INSTRUCTION-BLOAT` (`>2,500` single file or `>6,000` total).
+  - Auto-discovers MCP configs across `.mcp.json`, `mcp_config.json`, `~/.claude.json`, `~/.claude/settings.json`, `~/.cursor/mcp.json`, `~/.codex/config.toml` (pure Rust `std` TOML parser), `~/.gemini/settings.json`, `~/.config/opencode/opencode.json`, `~/.opencode/config.json`, `~/.alma/mcp.json`, and `~/.herdr/mcp.json`, flagging dynamic env/header cache-busters (`CACHE-RISK`).
+  - Opt-in `--probe-mcp` / `thinkxray mcp-audit`: spawns enabled local stdio MCP servers with bounded timeout (`--probe-timeout-ms`, default `2000ms`), executes MCP `initialize` (`2025-11-25`) + `tools/list`, measures exact `tools_count`, `schema_chars`, `schema_tokens`, and heaviest tools, and flags `MCP-BLOAT` (`>4,000` tokens per server or `>15,000` total).
+  - Checks `~/.claude/settings.json` and `.claude/settings.json` for `cleanupPeriodDays` (`CLEANUP-RISK` if missing or `<= 30`), with `--fix [--write] [--project]` to non-destructively merge `"cleanupPeriodDays": 3650` and list suggested `disabledMcpjsonServers`.
+  - Strict-CSP `render_doctor_svg` (`docs/doctor-preview.svg`) + `audit_context_bundle` & `render_doctor_card` WASM exports.
+- **6th Harness (`Alma / Herdr`):** Expanded `thinkxray scan`, `thinkxray ui`, `thinkxray doctor`, and MCP `scan_local_sessions` (`--agent alma` / `herdr`) to auto-discover `~/.alma` and `~/.herdr` sessions.
+- **MCP `audit_context_budget`, Local UI `/api/doctor`, & 4th Playground Tab:** Added `audit_context_budget` to `thinkxray mcp`, `GET /api/doctor` + `GET /api/doctor.svg` to `thinkxray ui`, and the **Context & MCP Budget** tab + preset chip in `web/`.
+
 ## [0.4.0] - 2026-12-27
 
 ### Added
