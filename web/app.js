@@ -785,6 +785,7 @@
     elTimelinePanel.classList.remove("hidden");
     elInspectorPanel.classList.add("hidden");
     clearEl(elSummary);
+    addStat("Doctor Status", probeMcpEnabled ? "Probing MCPs…" : "Auditing Configs…");
     clearEl(elDiags);
     clearEl(elSteps);
 
@@ -793,6 +794,7 @@
       fetch("api/doctor" + q),
       fetch("api/doctor.svg" + q)
     ]);
+    clearEl(elSummary);
     if (!repResp.ok) {
       addStat("Doctor Status", "Error");
       addCard(elDiags, "Local context audit failed", await repResp.text(), "warning");
