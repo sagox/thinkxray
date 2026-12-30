@@ -3,11 +3,14 @@ use std::path::PathBuf;
 
 use thinkxray_core::json::{escape_json_str, parse_json, JsonValue};
 use thinkxray_core::{
-    analyze_str, diff_traces, parse_trace, render_scan_svg, render_timeline_svg,
-    scan_local_sessions, verify_tool_grounding, AgentFilter, ScanOptions,
+    analyze_str, audit_doctor, diff_traces, parse_trace, render_doctor_svg, render_scan_svg,
+    render_timeline_svg, scan_local_sessions, verify_tool_grounding, AgentFilter, DoctorOptions,
+    ScanOptions,
 };
 
-use crate::render::{render_scan_markdown, render_scan_text};
+use crate::render::{
+    render_doctor_markdown, render_doctor_text, render_scan_markdown, render_scan_text,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Framing {
@@ -156,8 +159,9 @@ pub fn handle_rpc_message(raw: &str) -> Option<String> {
 
 fn tools_schema() -> &'static str {
     concat!(
-        r#"{"name":"scan_local_sessions","description":"Zero-config offline scanner for local coding-agent session logs (~/.claude, ~/.codex, ~/.gemini, ~/.local/share/opencode, ~/.cursor or custom dir). Quantifies input/output/cache tokens, estimated USD spend, thinking share %, blind duplicate file reads, reasoning/tool loops, and grounding mismatches.","inputSchema":{"type":"object","properties":{"dir":{"type":"string","description":"Optional custom directory path to scan instead of default agent roots"},"agent":{"type":"string","description":"Agent filter: all, claude, codex, gemini, opencode, or cursor (default: all)"},"limit":{"type":"integer","description":"Max top sessions to return (default: 10)"},"format":{"type":"string","description":"Output format: json, markdown, text, or svg (default: json)"},"width":{"type":"integer","description":"SVG width in pixels when format=svg (default: 1200)"}}}},"#,
-        r#"{"name":"inspect_session","description":"Inspect a single local coding-agent session transcript file (Claude Code, Codex, Gemini, OpenCode, or Cursor) and return token spend, waste, duplicate file reads, loops, grounding mismatches, and concrete remediation steps.","inputSchema":{"type":"object","properties":{"transcript_path":{"type":"string","description":"Path to a local session .jsonl or .json transcript file"}},"required":["transcript_path"]}},"#,
+        r#"{"name":"scan_local_sessions","description":"Zero-config offline scanner for local coding-agent session logs (~/.claude, ~/.codex, ~/.gemini, ~/.local/share/opencode, ~/.cursor, ~/.alma or custom dir). Quantifies input/output/cache tokens, estimated USD spend, thinking share %, blind duplicate file reads, reasoning/tool loops, and grounding mismatches.","inputSchema":{"type":"object","properties":{"dir":{"type":"string","description":"Optional custom directory path to scan instead of default agent roots"},"agent":{"type":"string","description":"Agent filter: all, claude, codex, gemini, opencode, cursor, or alma (default: all)"},"limit":{"type":"integer","description":"Max top sessions to return (default: 10)"},"format":{"type":"string","description":"Output format: json, markdown, text, or svg (default: json)"},"width":{"type":"integer","description":"SVG width in pixels when format=svg (default: 1200)"}}}},"#,
+        r#"{"name":"audit_context_budget","description":"Pre-session context budget & MCP schema bloat auditor. Inspects CLAUDE.md/AGENTS.md/SKILL.md/.cursor/rules/*.mdc, discovers MCP configs across Claude/Cursor/Codex/Gemini/OpenCode/Alma/Herdr, checks Claude cleanupPeriodDays (CLEANUP-RISK), detects dynamic env/header CACHE-RISK, and optionally probes local stdio MCP servers for exact tools/list schema tokens (MCP-BLOAT).","inputSchema":{"type":"object","properties":{"dir":{"type":"string","description":"Repository or directory path to audit (default: current directory)"},"include_global":{"type":"boolean","description":"Include global ~/.claude, ~/.codex, ~/.gemini, ~/.cursor, ~/.opencode, ~/.alma configs (default: true)"},"probe_mcp":{"type":"boolean","description":"Spawn enabled local stdio MCP servers to measure tools/list schema tokens (default: false)"},"format":{"type":"string","description":"Output format: json, markdown, text, or svg (default: json)"}}}},"#,
+        r#"{"name":"inspect_session","description":"Inspect a single local coding-agent session transcript file (Claude Code, Codex, Gemini, OpenCode, Cursor, or Alma/Herdr) and return token spend, waste, duplicate file reads, loops, grounding mismatches, and concrete remediation steps.","inputSchema":{"type":"object","properties":{"transcript_path":{"type":"string","description":"Path to a local session .jsonl or .json transcript file"}},"required":["transcript_path"]}},"#,
         r#"{"name":"analyze_reasoning_trace","description":"Offline deterministic reasoning-trace diagnostics (<think> raw text, OpenAI Chat/Responses JSON, Anthropic/Claude Code JSONL, Generic agent traces). Computes structural phases, Overthinking Tax %, 5-gram oscillation loops, unclosed <think> truncation, and tool-output grounding mismatches.","inputSchema":{"type":"object","properties":{"trace":{"type":"string","description":"Raw reasoning trace or JSON/JSONL transcript"}},"required":["trace"]}},"#,
         r#"{"name":"diff_reasoning_traces","description":"Compare before and after reasoning traces to quantify token reduction, Overthinking Tax delta, backtrack changes, loops, and grounding regressions.","inputSchema":{"type":"object","properties":{"before":{"type":"string","description":"Baseline trace"},"after":{"type":"string","description":"Candidate trace"},"max_tax_delta_pct":{"type":"number","description":"Regression threshold in percentage points (default 5)"}},"required":["before","after"]}},"#,
         r#"{"name":"verify_tool_grounding","description":"Deterministically cross-check concrete tokens (exit codes, failure counts, row counts, file paths) in tool_result/observation blocks against claims in reasoning and final answers.","inputSchema":{"type":"object","properties":{"trace":{"type":"string","description":"Agent trace JSON/JSONL containing tool outputs"}},"required":["trace"]}},"#,
@@ -194,6 +198,38 @@ fn call_tool(id_str: &str, name: &str, args: Option<&JsonValue>) -> String {
                     "markdown" | "md" => tool_ok(id_str, &render_scan_markdown(&rep)),
                     "text" => tool_ok(id_str, &render_scan_text(&rep)),
                     "svg" => tool_ok(id_str, &render_scan_svg(&rep, width)),
+                    other => tool_err(id_str, &format!("unsupported format '{other}'")),
+                },
+                Err(e) => tool_err(id_str, &e),
+            }
+        }
+        "audit_context_budget" => {
+            let repo_dir = args
+                .and_then(|a| a.get_str("dir"))
+                .filter(|s| !s.trim().is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+            let include_global = args
+                .and_then(|a| a.get_bool("include_global"))
+                .unwrap_or(true);
+            let probe_mcp = args.and_then(|a| a.get_bool("probe_mcp")).unwrap_or(false);
+            let format = args
+                .and_then(|a| a.get_str("format"))
+                .unwrap_or("json")
+                .to_ascii_lowercase();
+
+            match audit_doctor(&DoctorOptions {
+                repo_dir,
+                include_global,
+                probe_mcp,
+                probe_timeout_ms: 2000,
+                fail_over_tokens: None,
+            }) {
+                Ok(rep) => match format.as_str() {
+                    "json" => tool_ok(id_str, &rep.to_json()),
+                    "markdown" | "md" => tool_ok(id_str, &render_doctor_markdown(&rep, None)),
+                    "text" => tool_ok(id_str, &render_doctor_text(&rep, None)),
+                    "svg" => tool_ok(id_str, &render_doctor_svg(&rep, 1140)),
                     other => tool_err(id_str, &format!("unsupported format '{other}'")),
                 },
                 Err(e) => tool_err(id_str, &e),
@@ -312,6 +348,7 @@ mod tests {
         let list = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
         let list_resp = handle_rpc_message(list).unwrap();
         assert!(list_resp.contains("scan_local_sessions"));
+        assert!(list_resp.contains("audit_context_budget"));
         assert!(list_resp.contains("analyze_reasoning_trace"));
         assert!(list_resp.contains("diff_reasoning_traces"));
         assert!(list_resp.contains("verify_tool_grounding"));
@@ -324,7 +361,7 @@ mod tests {
     }
 
     #[test]
-    fn mcp_scan_local_sessions_works() {
+    fn mcp_scan_local_sessions_and_audit_context_budget_work() {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -338,6 +375,11 @@ mod tests {
             r#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":5000,"cached_input_tokens":2000,"output_tokens":700,"reasoning_output_tokens":300}}}}"#
         );
         fs::write(codex_dir.join("rollout.jsonl"), rollout).unwrap();
+        fs::write(
+            dir.join("CLAUDE.md"),
+            "# Project Rules\nKeep schemas lean.\n",
+        )
+        .unwrap();
 
         let req = format!(
             r#"{{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{{"name":"scan_local_sessions","arguments":{{"dir":{},"agent":"codex","format":"json"}}}}}}"#,
@@ -347,6 +389,15 @@ mod tests {
         assert!(resp.contains("\"isError\":false"));
         assert!(resp.contains("cx-1"));
         assert!(resp.contains("sessions_scanned"));
+
+        let doc_req = format!(
+            r#"{{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{{"name":"audit_context_budget","arguments":{{"dir":{},"include_global":false,"probe_mcp":false,"format":"json"}}}}}}"#,
+            escape_json_str(&dir.to_string_lossy())
+        );
+        let doc_resp = handle_rpc_message(&doc_req).unwrap();
+        assert!(doc_resp.contains("\"isError\":false"));
+        assert!(doc_resp.contains("CLAUDE.md"));
+        assert!(doc_resp.contains("CLEANUP-RISK"));
 
         fs::remove_dir_all(&dir).ok();
     }

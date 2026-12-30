@@ -9,27 +9,30 @@ use std::io::{self, IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use thinkxray_core::json::{escape_json_str, parse_json, JsonValue};
+use thinkxray_core::json::{escape_json_str, parse_json, to_pretty_json_string, JsonValue};
 use thinkxray_core::share::{build_share_url, DEFAULT_PLAYGROUND_BASE};
 use thinkxray_core::{
-    analyze_str, diff_traces, inspect_session_path, render_scan_svg, render_timeline_svg,
-    scan_local_sessions, AgentFilter, ScanOptions,
+    analyze_str, apply_doctor_fix, audit_doctor, diff_traces, inspect_session_path,
+    render_doctor_svg, render_scan_svg, render_timeline_svg, scan_local_sessions, AgentFilter,
+    DoctorFixReport, DoctorOptions, ScanOptions,
 };
 
 use crate::render::{
     render_analysis_markdown, render_analysis_text, render_diff_markdown, render_diff_text,
-    render_scan_markdown, render_scan_text,
+    render_doctor_markdown, render_doctor_text, render_scan_markdown, render_scan_text,
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn print_help() {
     print!(
-        r#"thinkxray {VERSION} — Zero-config X-Ray for local coding-agent sessions & reasoning traces
+        r#"thinkxray {VERSION} — Zero-config X-Ray for local coding-agent sessions, context budgets & reasoning traces
 
 USAGE:
   thinkxray ui [OPTIONS]                     Launch local 127.0.0.1 dashboard pre-loaded with local sessions
-  thinkxray scan [OPTIONS]                   Auto-scan ~/.claude, ~/.codex, ~/.gemini, ~/.opencode, ~/.cursor (alias: local)
+  thinkxray scan [OPTIONS]                   Auto-scan ~/.claude, ~/.codex, ~/.gemini, ~/.opencode, ~/.cursor, ~/.alma (alias: local)
+  thinkxray doctor [OPTIONS]                 Audit pre-session context budget (CLAUDE.md, MCP schemas, cache risk, cleanupPeriodDays)
+  thinkxray mcp-audit [OPTIONS]              Alias for `thinkxray doctor --probe-mcp` (live stdio MCP tools/list bloat audit)
   thinkxray hook install [OPTIONS]           Wire Stop hook into ~/.claude/settings.json or ~/.cursor/hooks.json
   thinkxray hook [OPTIONS]                   Audit live Claude/Cursor Stop hook payload (reads stdin transcript_path)
   pbpaste | thinkxray                        Auto-detect piped trace & diagnose
@@ -43,17 +46,25 @@ USAGE:
 UI, SCAN & HOOK OPTIONS:
   --port <N>                                 ui: loopback HTTP port (default: 7891)
   --no-open                                  ui: print URL without launching browser
-  --dir <path>                               Override local session root directory
-  --agent <all|claude|codex|gemini|opencode|cursor>
+  --dir <path>                               Override local session or repo audit directory
+  --agent <all|claude|codex|gemini|opencode|cursor|alma>
                                              Filter agent sessions (default: all)
   --limit <N>                                Max top sessions to display (default: 10, 0 = all)
   --fail-on-waste                            Exit 2 if loops, duplicate reads, cache drops, or high waste found
   --target <claude|cursor|all>               hook install: target harness (default: claude)
-  --project                                  hook install: write .claude/settings.json in CWD instead of $HOME
+  --project                                  hook install / doctor --fix: target .claude/settings.json in repo/CWD
   --dry-run                                  hook install: print updated config without writing disk
   --uninstall                                hook install: remove thinkxray Stop hook cleanly
   --transcript <path>                        hook: inspect transcript path directly instead of stdin JSON
   --print-config                             hook: print ready-to-paste .claude/settings.json Stop hook
+
+DOCTOR & MCP-AUDIT OPTIONS:
+  --no-global                                Skip ~/.claude, ~/.codex, ~/.gemini, ~/.cursor, ~/.opencode, ~/.alma configs
+  --probe-mcp                                Spawn enabled local stdio MCP servers to measure tools/list schema tokens
+  --probe-timeout-ms <ms>                    Timeout per stdio MCP probe in milliseconds (default: 2000)
+  --fail-over-tokens <N>                     Exit 2 if total pre-session context tokens exceed N
+  --fix                                      Preview non-destructive cleanupPeriodDays: 3650 fix & bloated MCP list
+  --write                                    Write --fix changes to settings.json on disk
 
 SHARED / TRACE OPTIONS:
   --format <text|json|markdown|svg>          Output format (default: text)
@@ -102,6 +113,8 @@ fn run() -> Result<ExitCode, String> {
         }
         "ui" => ui::cmd_ui(&args[1..]),
         "scan" | "local" => cmd_scan(&args[1..]),
+        "doctor" => cmd_doctor(&args[1..], false),
+        "mcp-audit" => cmd_doctor(&args[1..], true),
         "hook" => cmd_hook(&args[1..]),
         "analyze" => cmd_analyze(&args[1..]),
         "timeline" => cmd_timeline(&args[1..]),
@@ -506,6 +519,145 @@ fn cmd_scan(args: &[String]) -> Result<ExitCode, String> {
     }
 }
 
+fn cmd_doctor(args: &[String], default_probe_mcp: bool) -> Result<ExitCode, String> {
+    let mut repo_dir: Option<PathBuf> = None;
+    let mut include_global = true;
+    let mut probe_mcp = default_probe_mcp;
+    let mut probe_timeout_ms = 2000u64;
+    let mut fail_over_tokens: Option<u64> = None;
+    let mut do_fix = false;
+    let mut write_fix = false;
+    let mut project_scope = false;
+    let mut format = "text".to_string();
+    let mut out_path: Option<String> = None;
+    let mut width = 1200u32;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--dir" | "-d" => {
+                i += 1;
+                let p = args.get(i).ok_or("--dir requires a directory path")?;
+                repo_dir = Some(PathBuf::from(p));
+            }
+            "--no-global" => include_global = false,
+            "--probe-mcp" => probe_mcp = true,
+            "--probe-timeout-ms" => {
+                i += 1;
+                probe_timeout_ms = args
+                    .get(i)
+                    .ok_or("--probe-timeout-ms requires milliseconds")?
+                    .parse()
+                    .map_err(|_| "invalid --probe-timeout-ms")?;
+            }
+            "--fail-over-tokens" => {
+                i += 1;
+                fail_over_tokens = Some(
+                    args.get(i)
+                        .ok_or("--fail-over-tokens requires a token count")?
+                        .parse()
+                        .map_err(|_| "invalid --fail-over-tokens")?,
+                );
+            }
+            "--fix" => do_fix = true,
+            "--write" => write_fix = true,
+            "--project" => project_scope = true,
+            "--format" | "-f" => {
+                i += 1;
+                format = args
+                    .get(i)
+                    .ok_or("--format requires a value")?
+                    .to_ascii_lowercase();
+            }
+            "--out" | "-o" => {
+                i += 1;
+                out_path = Some(args.get(i).ok_or("--out requires a path")?.clone());
+            }
+            "--width" => {
+                i += 1;
+                width = args
+                    .get(i)
+                    .ok_or("--width requires a number")?
+                    .parse()
+                    .map_err(|_| "invalid --width")?;
+            }
+            flag if flag.starts_with('-') => {
+                return Err(format!("unknown flag '{flag}'"));
+            }
+            pos => {
+                if repo_dir.is_none() {
+                    repo_dir = Some(PathBuf::from(pos));
+                } else {
+                    return Err(format!("unexpected argument '{pos}'"));
+                }
+            }
+        }
+        i += 1;
+    }
+
+    let resolved_dir = match repo_dir {
+        Some(d) => d,
+        None => env::current_dir().map_err(|e| format!("failed to resolve CWD: {e}"))?,
+    };
+
+    let report = audit_doctor(&DoctorOptions {
+        repo_dir: resolved_dir.clone(),
+        include_global,
+        probe_mcp,
+        probe_timeout_ms,
+        fail_over_tokens,
+    })?;
+
+    let fix_report: Option<DoctorFixReport> = if do_fix {
+        Some(apply_doctor_fix(&resolved_dir, project_scope, write_fix)?)
+    } else {
+        None
+    };
+
+    let rendered = match format.as_str() {
+        "text" => render_doctor_text(&report, fix_report.as_ref()),
+        "json" => {
+            let base = report.to_json();
+            let full = match &fix_report {
+                Some(f) if base.ends_with('}') => {
+                    format!("{},\"fix\":{}}}", &base[..base.len() - 1], f.to_json())
+                }
+                _ => base,
+            };
+            format!("{full}\n")
+        }
+        "markdown" | "md" => render_doctor_markdown(&report, fix_report.as_ref()),
+        "svg" => render_doctor_svg(&report, width),
+        other => return Err(format!("unsupported format '{other}'")),
+    };
+
+    if let Some(path) = out_path {
+        fs::write(&path, rendered.as_bytes())
+            .map_err(|e| format!("failed to write '{path}': {e}"))?;
+        eprintln!("Wrote doctor output ({format}) to {path}");
+    } else {
+        print!("{rendered}");
+    }
+
+    if let Some(limit) = fail_over_tokens {
+        if report.total_context_tokens > limit {
+            eprintln!(
+                "CONTEXT BUDGET EXCEEDED: {} pre-session tokens > --fail-over-tokens {} (flags: {})",
+                report.total_context_tokens,
+                limit,
+                if report.flags.is_empty() {
+                    "NONE".to_string()
+                } else {
+                    report.flags.join(", ")
+                }
+            );
+            return Ok(ExitCode::from(2));
+        }
+    }
+
+    Ok(ExitCode::SUCCESS)
+}
+
 fn evaluate_hook_input(
     transcript_override: Option<&PathBuf>,
     raw_stdin: &str,
@@ -825,7 +977,7 @@ fn apply_claude_hook_config(
         }
     };
 
-    let rendered = format!("{}\n", format_pretty_json(&JsonValue::Object(root), 0));
+    let rendered = format!("{}\n", to_pretty_json_string(&JsonValue::Object(root)));
     if !dry_run {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
@@ -889,7 +1041,7 @@ fn apply_cursor_hook_config(
         }
     };
 
-    let rendered = format!("{}\n", format_pretty_json(&JsonValue::Object(root), 0));
+    let rendered = format!("{}\n", to_pretty_json_string(&JsonValue::Object(root)));
     if !dry_run {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
@@ -899,51 +1051,6 @@ fn apply_cursor_hook_config(
             .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
     }
     Ok((status, rendered))
-}
-
-fn format_pretty_json(val: &JsonValue, indent: usize) -> String {
-    let pad = "  ".repeat(indent);
-    let inner_pad = "  ".repeat(indent + 1);
-    match val {
-        JsonValue::Null => "null".to_string(),
-        JsonValue::Bool(b) => b.to_string(),
-        JsonValue::Number(n) => {
-            if n.fract() == 0.0 && *n >= (i64::MIN as f64) && *n <= (i64::MAX as f64) {
-                format!("{}", *n as i64)
-            } else {
-                n.to_string()
-            }
-        }
-        JsonValue::String(s) => escape_json_str(s),
-        JsonValue::Array(arr) => {
-            if arr.is_empty() {
-                "[]".to_string()
-            } else {
-                let items: Vec<String> = arr
-                    .iter()
-                    .map(|v| format!("{inner_pad}{}", format_pretty_json(v, indent + 1)))
-                    .collect();
-                format!("[\n{}\n{pad}]", items.join(",\n"))
-            }
-        }
-        JsonValue::Object(map) => {
-            if map.is_empty() {
-                "{}".to_string()
-            } else {
-                let items: Vec<String> = map
-                    .iter()
-                    .map(|(k, v)| {
-                        format!(
-                            "{inner_pad}{}: {}",
-                            escape_json_str(k),
-                            format_pretty_json(v, indent + 1)
-                        )
-                    })
-                    .collect();
-                format!("{{\n{}\n{pad}}}", items.join(",\n"))
-            }
-        }
-    }
 }
 
 fn cmd_completion(args: &[String]) -> Result<ExitCode, String> {
@@ -956,9 +1063,9 @@ fn cmd_completion(args: &[String]) -> Result<ExitCode, String> {
             r#"_thinkxray() {{
   local cur="${{COMP_WORDS[COMP_CWORD]}}"
   if [[ $COMP_CWORD -eq 1 ]]; then
-    COMPREPLY=( $(compgen -W "ui scan local hook analyze timeline diff check mcp completion help version" -- "$cur") )
+    COMPREPLY=( $(compgen -W "ui scan local doctor mcp-audit hook analyze timeline diff check mcp completion help version" -- "$cur") )
   else
-    COMPREPLY=( $(compgen -W "--port --no-open --dir --agent --limit --fail-on-waste --target --project --dry-run --uninstall --transcript --print-config --format --out --width --share-url --fail-on-regression --fail-on-loop --max-overthinking --max-backtracks --require-grounded --help --version" -- "$cur") )
+    COMPREPLY=( $(compgen -W "--port --no-open --dir --agent --limit --fail-on-waste --no-global --probe-mcp --probe-timeout-ms --fail-over-tokens --fix --write --target --project --dry-run --uninstall --transcript --print-config --format --out --width --share-url --fail-on-regression --fail-on-loop --max-overthinking --max-backtracks --require-grounded --help --version" -- "$cur") )
   fi
 }}
 complete -F _thinkxray thinkxray
@@ -966,17 +1073,23 @@ complete -F _thinkxray thinkxray
         ),
         "zsh" => print!(
             r#"#compdef thinkxray
-_arguments '1:command:(ui scan local hook analyze timeline diff check mcp completion help version)' '*:option:(--port --no-open --dir --agent --limit --fail-on-waste --target --project --dry-run --uninstall --transcript --print-config --format --out --width --share-url --fail-on-regression --fail-on-loop --max-overthinking --max-backtracks --require-grounded --help --version)'
+_arguments '1:command:(ui scan local doctor mcp-audit hook analyze timeline diff check mcp completion help version)' '*:option:(--port --no-open --dir --agent --limit --fail-on-waste --no-global --probe-mcp --probe-timeout-ms --fail-over-tokens --fix --write --target --project --dry-run --uninstall --transcript --print-config --format --out --width --share-url --fail-on-regression --fail-on-loop --max-overthinking --max-backtracks --require-grounded --help --version)'
 "#
         ),
         "fish" => print!(
-            r#"complete -c thinkxray -n '__fish_use_subcommand' -a 'ui scan local hook analyze timeline diff check mcp completion help version'
+            r#"complete -c thinkxray -n '__fish_use_subcommand' -a 'ui scan local doctor mcp-audit hook analyze timeline diff check mcp completion help version'
 complete -c thinkxray -l port -s p -r
 complete -c thinkxray -l no-open
 complete -c thinkxray -l dir -s d -r
 complete -c thinkxray -l agent -s a -r
 complete -c thinkxray -l limit -s n -r
 complete -c thinkxray -l fail-on-waste
+complete -c thinkxray -l no-global
+complete -c thinkxray -l probe-mcp
+complete -c thinkxray -l probe-timeout-ms -r
+complete -c thinkxray -l fail-over-tokens -r
+complete -c thinkxray -l fix
+complete -c thinkxray -l write
 complete -c thinkxray -l target -r
 complete -c thinkxray -l project
 complete -c thinkxray -l dry-run

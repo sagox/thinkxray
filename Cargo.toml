@@ -7,12 +7,12 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/sagox/thinkxray"
 homepage = "https://sagox.github.io/thinkxray/"
-description = "Zero-config local coding-agent dashboard (thinkxray ui), token/cache-collapse auditor & Stop hook for Claude Code, Codex, Gemini, OpenCode & Cursor"
+description = "Zero-config local coding-agent dashboard (thinkxray ui), context/MCP bloat doctor, token/cache-collapse auditor & Stop hook for Claude Code, Codex, Gemini, OpenCode, Cursor & Alma/Herdr"
 
 [profile.release]
 opt-level = "z"

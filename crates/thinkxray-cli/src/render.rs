@@ -1,3 +1,4 @@
+use thinkxray_core::doctor::{DoctorFixReport, DoctorReport};
 use thinkxray_core::local_scan::{fmt_compact_num, ScanReport};
 use thinkxray_core::model::{AnalysisReport, DiffReport};
 
@@ -464,6 +465,280 @@ pub fn render_diff_markdown(diff: &DiffReport, share_url: Option<&str>) -> Strin
     ));
     if let Some(url) = share_url {
         out.push_str(&format!("[Open zero-upload trace timeline]({url})\n"));
+    }
+    out
+}
+
+pub fn render_doctor_text(report: &DoctorReport, fix: Option<&DoctorFixReport>) -> String {
+    let mut out = String::new();
+    let flag_str = if report.flags.is_empty() {
+        "CLEAN".to_string()
+    } else {
+        report.flags.join(" ")
+    };
+
+    out.push_str(&format!(
+        "thinkxray doctor — {} | context: {} tok ({:.2}% of 200k) | 100-turn cost: ${:.4} Sonnet 5.6 / ${:.4} Opus 5.6 | {}\n",
+        report.repo_dir,
+        fmt_compact_num(report.total_context_tokens),
+        report.pct_of_200k,
+        report.usd_per_100_turns_sonnet,
+        report.usd_per_100_turns_opus,
+        flag_str
+    ));
+    out.push_str(&format!(
+        "Instructions: {} file(s), {} bytes, {} est tokens | MCP: {} config(s), {} server(s) ({} enabled, {} probed, {} tools, {} schema tokens)\n",
+        report.total_instruction_files,
+        report.total_instruction_bytes,
+        fmt_compact_num(report.total_instruction_tokens),
+        report.total_mcp_configs,
+        report.total_mcp_servers,
+        report.enabled_mcp_servers,
+        report.probed_mcp_servers,
+        report.total_mcp_tools,
+        fmt_compact_num(report.total_mcp_schema_tokens)
+    ));
+
+    if !report.instructions.is_empty() {
+        out.push_str("\nInstruction Files:\n");
+        for inst in &report.instructions {
+            let tag = if inst.bloat_flag {
+                " [INSTRUCTION-BLOAT]"
+            } else {
+                ""
+            };
+            out.push_str(&format!(
+                "  {:<32} [{:<6}] {:>6} B | {:>4} lines | {:>6} tok ({:.2}% 200k) | ${:.4}/100t Sonnet / ${:.4} Opus{}\n",
+                inst.path,
+                inst.scope,
+                inst.bytes,
+                inst.lines,
+                fmt_compact_num(inst.est_tokens),
+                inst.pct_of_200k,
+                inst.usd_per_100_turns_sonnet,
+                inst.usd_per_100_turns_opus,
+                tag
+            ));
+        }
+    }
+
+    if !report.mcp_servers.is_empty() {
+        out.push_str("\nMCP Servers:\n");
+        for srv in &report.mcp_servers {
+            let mut tags = Vec::new();
+            if srv.disabled {
+                tags.push("DISABLED");
+            }
+            if srv.bloat_flag {
+                tags.push("MCP-BLOAT");
+            }
+            if srv.cache_risk {
+                tags.push("CACHE-RISK");
+            }
+            let tag_txt = if tags.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}]", tags.join(", "))
+            };
+            let schema_txt = if srv.probed {
+                format!(
+                    "{} tools, {} chars, {} tok",
+                    srv.tools_count,
+                    srv.schema_chars,
+                    fmt_compact_num(srv.schema_tokens)
+                )
+            } else if let Some(err) = &srv.probe_error {
+                format!("probe error: {err}")
+            } else {
+                "unprobed (pass --probe-mcp)".to_string()
+            };
+            out.push_str(&format!(
+                "  {:<20} ({:<24}) {:<5} | {}{}\n",
+                srv.name, srv.source, srv.transport, schema_txt, tag_txt
+            ));
+            for tool in srv.top_tools.iter().take(4) {
+                out.push_str(&format!(
+                    "      - {:<28} {} chars (~{} tok)\n",
+                    tool.name, tool.schema_chars, tool.schema_tokens
+                ));
+            }
+        }
+    }
+
+    if !report.cleanup_checks.is_empty() {
+        out.push_str("\nClaude Session Retention (cleanupPeriodDays):\n");
+        for chk in &report.cleanup_checks {
+            let val = match chk.cleanup_period_days {
+                Some(d) => format!("{d} days"),
+                None => "missing (defaults to 30 days)".to_string(),
+            };
+            let risk = if chk.cleanup_risk {
+                " [CLEANUP-RISK]"
+            } else {
+                " [OK]"
+            };
+            out.push_str(&format!("  {:<28} {}{}\n", chk.path, val, risk));
+        }
+    }
+
+    if !report.diagnostics.is_empty() {
+        out.push_str("\nDiagnostics:\n");
+        for d in &report.diagnostics {
+            out.push_str(&format!(
+                "  [{}] {} ({}) — {}\n      Fix: {}\n",
+                d.severity.to_uppercase(),
+                d.code,
+                d.target,
+                d.detail,
+                d.suggestion
+            ));
+        }
+    }
+
+    if !report.recommendations.is_empty() {
+        out.push_str("\nRecommendations:\n");
+        for r in &report.recommendations {
+            out.push_str(&format!("  - {r}\n"));
+        }
+    }
+
+    if let Some(f) = fix {
+        out.push_str(&format!(
+            "\nFix ({}): {} -> {} (written={})\n",
+            if f.project_scope { "project" } else { "global" },
+            f.target_path,
+            f.status,
+            f.written
+        ));
+        if !f.suggested_disabled_mcpjson_servers.is_empty() {
+            out.push_str(&format!(
+                "  Suggested disabledMcpjsonServers: [{}]\n",
+                f.suggested_disabled_mcpjson_servers.join(", ")
+            ));
+        }
+        out.push_str(&format!("{}\n", f.rendered_settings_json.trim_end()));
+    }
+    out
+}
+
+pub fn render_doctor_markdown(report: &DoctorReport, fix: Option<&DoctorFixReport>) -> String {
+    let mut out = String::new();
+    let flag_str = if report.flags.is_empty() {
+        "CLEAN".to_string()
+    } else {
+        report.flags.join(", ")
+    };
+
+    out.push_str("## thinkxray doctor — Pre-Session Context & MCP Audit\n\n");
+    out.push_str("| Metric | Value |\n|---|---|\n");
+    out.push_str(&format!("| Target | `{}` |\n", report.repo_dir));
+    out.push_str(&format!(
+        "| Pre-Session Context Tokens | **{}** ({:.2}% of 200k window) |\n",
+        fmt_compact_num(report.total_context_tokens),
+        report.pct_of_200k
+    ));
+    out.push_str(&format!(
+        "| Overhead / 100 Turns | **${:.4}** (Sonnet 5.6) · **${:.4}** (Opus 5.6) |\n",
+        report.usd_per_100_turns_sonnet, report.usd_per_100_turns_opus
+    ));
+    out.push_str(&format!(
+        "| Instruction Files | {} file(s) · {} bytes · {} est tokens |\n",
+        report.total_instruction_files,
+        report.total_instruction_bytes,
+        fmt_compact_num(report.total_instruction_tokens)
+    ));
+    out.push_str(&format!(
+        "| MCP Servers & Tools | {} server(s) ({} enabled, {} probed) · {} tools · {} schema tokens |\n",
+        report.total_mcp_servers,
+        report.enabled_mcp_servers,
+        report.probed_mcp_servers,
+        report.total_mcp_tools,
+        fmt_compact_num(report.total_mcp_schema_tokens)
+    ));
+    out.push_str(&format!("| Status Flags | `{flag_str}` |\n\n"));
+
+    if !report.instructions.is_empty() {
+        out.push_str("### Instruction Files\n\n");
+        out.push_str("| File | Scope | Bytes | Lines | Est. Tokens | % 200k | $/100t Sonnet | Status |\n|---|---|---:|---:|---:|---:|---:|---|\n");
+        for inst in &report.instructions {
+            out.push_str(&format!(
+                "| `{}` | {} | {} | {} | {} | {:.2}% | ${:.4} | {} |\n",
+                inst.path,
+                inst.scope,
+                inst.bytes,
+                inst.lines,
+                fmt_compact_num(inst.est_tokens),
+                inst.pct_of_200k,
+                inst.usd_per_100_turns_sonnet,
+                if inst.bloat_flag {
+                    "INSTRUCTION-BLOAT"
+                } else {
+                    "LEAN"
+                }
+            ));
+        }
+        out.push('\n');
+    }
+
+    if !report.mcp_servers.is_empty() {
+        out.push_str("### MCP Servers\n\n");
+        out.push_str("| Server | Source | Transport | Tools | Schema Tokens | Status |\n|---|---|---|---:|---:|---|\n");
+        for srv in &report.mcp_servers {
+            let mut st = Vec::new();
+            if srv.disabled {
+                st.push("DISABLED");
+            }
+            if srv.bloat_flag {
+                st.push("MCP-BLOAT");
+            }
+            if srv.cache_risk {
+                st.push("CACHE-RISK");
+            }
+            if st.is_empty() {
+                st.push(if srv.probed { "LEAN" } else { "STATIC" });
+            }
+            out.push_str(&format!(
+                "| `{}` | `{}` | {} | {} | {} | {} |\n",
+                srv.name,
+                srv.source,
+                srv.transport,
+                srv.tools_count,
+                fmt_compact_num(srv.schema_tokens),
+                st.join(", ")
+            ));
+        }
+        out.push('\n');
+    }
+
+    if !report.diagnostics.is_empty() {
+        out.push_str("### Diagnostics\n\n");
+        for d in &report.diagnostics {
+            out.push_str(&format!(
+                "- **[{}] `{}` ({})**: {} — *Fix:* {}\n",
+                d.severity.to_uppercase(),
+                d.code,
+                d.target,
+                d.detail,
+                d.suggestion
+            ));
+        }
+        out.push('\n');
+    }
+
+    if !report.recommendations.is_empty() {
+        out.push_str("### Recommendations\n\n");
+        for r in &report.recommendations {
+            out.push_str(&format!("- {r}\n"));
+        }
+    }
+
+    if let Some(f) = fix {
+        out.push_str(&format!(
+            "\n### Doctor Fix (`{}` · {})\n\n```json\n{}\n```\n",
+            f.target_path,
+            f.status,
+            f.rendered_settings_json.trim_end()
+        ));
     }
     out
 }

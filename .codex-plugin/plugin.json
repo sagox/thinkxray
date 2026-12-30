@@ -1,7 +1,7 @@
 {
   "name": "thinkxray",
-  "version": "0.4.0",
-  "description": "Zero-config local coding-agent dashboard (thinkxray ui), token/cache-collapse auditor & Stop hook for Claude Code, Codex, Gemini, OpenCode & Cursor.",
+  "version": "0.5.0",
+  "description": "Zero-config local coding-agent dashboard (thinkxray ui), context/MCP bloat doctor, token/cache-collapse auditor & Stop hook for Claude Code, Codex, Gemini, OpenCode, Cursor & Alma/Herdr.",
   "author": "sagox",
   "repository": "https://github.com/sagox/thinkxray",
   "license": "MIT",

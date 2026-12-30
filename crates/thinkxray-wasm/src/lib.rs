@@ -180,6 +180,53 @@ pub unsafe extern "C" fn inspect_session_detail(ptr: *const u8, len: usize) -> u
     }
 }
 
+/// Audits an in-memory context bundle (JSON array of {name, content}, .mcp.json, tools/list, or CLAUDE.md).
+/// Returns 0 on success (DoctorReport JSON stored in result buffer), 1 on error.
+/// # Safety
+/// `ptr` must point to `len` valid UTF-8 bytes.
+#[no_mangle]
+pub unsafe extern "C" fn audit_context_bundle(ptr: *const u8, len: usize) -> u32 {
+    let slice = std::slice::from_raw_parts(ptr, len);
+    let Ok(input) = std::str::from_utf8(slice) else {
+        set_result(b"invalid UTF-8 input".to_vec());
+        return 1;
+    };
+    match thinkxray_core::audit_context_bundle_json(input) {
+        Ok(rep) => {
+            set_result(rep.to_json().into_bytes());
+            0
+        }
+        Err(e) => {
+            set_result(e.into_bytes());
+            1
+        }
+    }
+}
+
+/// Renders a strict-CSP SVG context-budget card for an in-memory context bundle.
+/// Returns 0 on success (SVG bytes stored in result buffer), 1 on error.
+/// # Safety
+/// `ptr` must point to `len` valid UTF-8 bytes.
+#[no_mangle]
+pub unsafe extern "C" fn render_doctor_card(ptr: *const u8, len: usize, width: u32) -> u32 {
+    let slice = std::slice::from_raw_parts(ptr, len);
+    let Ok(input) = std::str::from_utf8(slice) else {
+        set_result(b"invalid UTF-8 input".to_vec());
+        return 1;
+    };
+    match thinkxray_core::audit_context_bundle_json(input) {
+        Ok(rep) => {
+            let svg = thinkxray_core::render_doctor_svg(&rep, width);
+            set_result(svg.into_bytes());
+            0
+        }
+        Err(e) => {
+            set_result(e.into_bytes());
+            1
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,6 +298,40 @@ mod tests {
                     .unwrap();
             assert!(det_out.contains("\"tool_events\":["));
             assert!(det_out.contains("\"is_duplicate\":true"));
+        }
+    }
+
+    #[test]
+    fn wasm_doctor_bundle_and_card_work() {
+        let bloat_tool_desc = "desc ".repeat(4000);
+        let bundle = format!(
+            r##"[
+              {{"name":"CLAUDE.md","content":"# Repo Guide\nAlways verify."}},
+              {{"name":".claude/settings.json","content":"{{\"model\":\"opus\",\"cleanupPeriodDays\":30}}"}},
+              {{"name":"mcp:browser/tools-list.json","content":"{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{{\"tools\":[{{\"name\":\"browser_snapshot\",\"description\":\"{}\",\"inputSchema\":{{\"type\":\"object\"}}}}]}}}}" }}
+            ]"##,
+            bloat_tool_desc
+        );
+        let ptr = alloc(bundle.len());
+        unsafe {
+            std::ptr::copy_nonoverlapping(bundle.as_ptr(), ptr, bundle.len());
+            let rc = audit_context_bundle(ptr, bundle.len());
+            assert_eq!(rc, 0);
+            let json_out =
+                std::str::from_utf8(std::slice::from_raw_parts(result_ptr(), result_len()))
+                    .unwrap();
+            assert!(json_out.contains("\"schema_version\":\"0.5.0\""));
+            assert!(json_out.contains("MCP-BLOAT"));
+            assert!(json_out.contains("CLEANUP-RISK"));
+
+            let rc_svg = render_doctor_card(ptr, bundle.len(), 1140);
+            dealloc(ptr, bundle.len());
+            assert_eq!(rc_svg, 0);
+            let svg_out =
+                std::str::from_utf8(std::slice::from_raw_parts(result_ptr(), result_len()))
+                    .unwrap();
+            assert!(svg_out.starts_with("<svg "));
+            assert!(!svg_out.contains("<style"));
         }
     }
 }

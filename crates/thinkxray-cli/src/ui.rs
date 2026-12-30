@@ -7,8 +7,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use thinkxray_core::json::{escape_json_str, parse_json};
 use thinkxray_core::{
-    analyze_str, diff_traces, inspect_session_detail_json, render_scan_svg, render_timeline_svg,
-    scan_local_sessions, AgentFilter, ScanOptions,
+    analyze_str, audit_doctor, diff_traces, inspect_session_detail_json, render_doctor_svg,
+    render_scan_svg, render_timeline_svg, scan_local_sessions, AgentFilter, DoctorOptions,
+    ScanOptions,
 };
 
 const INDEX_HTML: &str = include_str!("../../../web/index.html");
@@ -349,7 +350,8 @@ fn dispatch_request(req: &HttpRequest, cfg: &UiConfig, csrf_token: &str) -> Http
                 .as_ref()
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_else(|| {
-                    "auto (~/.claude, ~/.codex, ~/.gemini, ~/.opencode, ~/.cursor)".to_string()
+                    "auto (~/.claude, ~/.codex, ~/.gemini, ~/.opencode, ~/.cursor, ~/.alma)"
+                        .to_string()
                 });
             let body = format!(
                 "{{\"mode\":\"local\",\"version\":{},\"token\":{},\"root\":{},\"agent\":{}}}",
@@ -359,6 +361,27 @@ fn dispatch_request(req: &HttpRequest, cfg: &UiConfig, csrf_token: &str) -> Http
                 escape_json_str(cfg.agent.as_str())
             );
             HttpResponse::ok("application/json; charset=utf-8", body.into_bytes())
+        }
+        ("GET", "/api/doctor") => {
+            let opts = build_doctor_options(cfg, &params);
+            match audit_doctor(&opts) {
+                Ok(rep) => HttpResponse::ok("application/json; charset=utf-8", rep.to_json()),
+                Err(e) => HttpResponse::err(500, "Internal Server Error", &e),
+            }
+        }
+        ("GET", "/api/doctor.svg") => {
+            let opts = build_doctor_options(cfg, &params);
+            let width = params
+                .get("width")
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(1140);
+            match audit_doctor(&opts) {
+                Ok(rep) => {
+                    let svg = render_doctor_svg(&rep, width);
+                    HttpResponse::ok("image/svg+xml; charset=utf-8", svg.into_bytes())
+                }
+                Err(e) => HttpResponse::err(500, "Internal Server Error", &e),
+            }
         }
         ("GET", "/api/scan") => {
             let agent = match params.get("agent") {
@@ -470,6 +493,34 @@ fn dispatch_request(req: &HttpRequest, cfg: &UiConfig, csrf_token: &str) -> Http
             }
         }
         _ => HttpResponse::err(404, "Not Found", "route not found"),
+    }
+}
+
+fn build_doctor_options(cfg: &UiConfig, params: &BTreeMap<String, String>) -> DoctorOptions {
+    let repo_dir = cfg
+        .root_dir
+        .clone()
+        .or_else(|| {
+            params
+                .get("dir")
+                .filter(|s| !s.trim().is_empty())
+                .map(PathBuf::from)
+        })
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let include_global = params
+        .get("include_global")
+        .map(|v| v != "false" && v != "0")
+        .unwrap_or(true);
+    let probe_mcp = params
+        .get("probe_mcp")
+        .map(|v| v == "true" || v == "1")
+        .unwrap_or(false);
+    DoctorOptions {
+        repo_dir,
+        include_global,
+        probe_mcp,
+        probe_timeout_ms: 2000,
+        fail_over_tokens: None,
     }
 }
 
@@ -603,6 +654,39 @@ mod tests {
         let post_json = String::from_utf8(ok_post.body).unwrap();
         assert!(post_json.contains("\"report\":"));
         assert!(post_json.contains("<svg "));
+
+        // 5. GET /api/doctor and /api/doctor.svg
+        fs::write(root.join("CLAUDE.md"), "# Rules\nKeep MCP schemas lean.\n").unwrap();
+        let doc_resp = dispatch_request(
+            &HttpRequest {
+                method: "GET".into(),
+                target: "/api/doctor?include_global=false".into(),
+                headers: BTreeMap::new(),
+                body: String::new(),
+            },
+            &cfg,
+            tok,
+        );
+        assert_eq!(doc_resp.status, 200);
+        let doc_json = String::from_utf8(doc_resp.body).unwrap();
+        assert!(doc_json.contains("\"schema_version\":\"0.5.0\""));
+        assert!(doc_json.contains("CLAUDE.md"));
+        assert!(doc_json.contains("CLEANUP-RISK"));
+
+        let doc_svg_resp = dispatch_request(
+            &HttpRequest {
+                method: "GET".into(),
+                target: "/api/doctor.svg?include_global=false".into(),
+                headers: BTreeMap::new(),
+                body: String::new(),
+            },
+            &cfg,
+            tok,
+        );
+        assert_eq!(doc_svg_resp.status, 200);
+        let doc_svg = String::from_utf8(doc_svg_resp.body).unwrap();
+        assert!(doc_svg.starts_with("<svg "));
+        assert!(!doc_svg.contains("<style"));
 
         fs::remove_dir_all(&root).ok();
     }
